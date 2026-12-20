@@ -1,0 +1,21 @@
+{
+    "application": {
+        "name": "Course Extractor",
+        "version": "1.0.0",
+        "environment": "development"
+    },
+    "browser": {
+        "default": "chromium",
+        "headless": false,
+        "guided_mode": true
+    },
+    "extraction": {
+        "preserve_images": true,
+        "preserve_tables": true,
+        "remove_duplicates": true
+    },
+    "export": {
+        "formats": ["docx", "pdf"],
+        "output_directory": "data/exports"
+    }
+}
