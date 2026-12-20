@@ -1,0 +1,74 @@
+2026/12/20-22:30:57.664 d78 Creating DB C:\Users\user\Documents\course-extractor\data\browser_profile\Default\IndexedDB\https_www.coursera.org_0.indexeddb.leveldb since it was missing.
+2026/12/20-22:30:57.719 d78 Delete type=3 #1
+2026/12/20-22:33:52.985 323c Level-0 table #5: started
+2026/12/20-22:33:53.187 d78 Current memtable full; waiting...
+2026/12/20-22:33:53.233 323c Level-0 table #5: 3026054 bytes OK
+2026/12/20-22:33:53.239 323c Delete type=0 #3
+2026/12/20-22:33:53.243 323c Level-0 table #7: started
+2026/12/20-22:33:53.315 323c Level-0 table #7: 3270339 bytes OK
+2026/12/20-22:33:53.320 323c Delete type=0 #4
+2026/12/20-22:33:53.405 d78 Level-0 table #9: started
+2026/12/20-22:33:53.484 d78 Level-0 table #9: 3251843 bytes OK
+2026/12/20-22:33:53.489 d78 Delete type=0 #6
+2026/12/20-22:33:53.520 323c Level-0 table #11: started
+2026/12/20-22:33:53.580 323c Level-0 table #11: 3453108 bytes OK
+2026/12/20-22:33:53.585 323c Delete type=0 #8
+2026/12/20-22:35:04.062 d78 Compacting 2@0 + 1@1 files
+2026/12/20-22:35:04.110 d78 Generated table #12@0: 522 keys, 321184 bytes
+2026/12/20-22:35:04.110 d78 Compacted 2@0 + 1@1 files => 321184 bytes
+2026/12/20-22:35:04.112 d78 compacted to: files[ 0 1 1 0 0 0 0 ]
+2026/12/20-22:35:04.113 d78 Delete type=2 #7
+2026/12/20-22:35:04.113 d78 Delete type=2 #9
+2026/12/20-22:35:04.113 d78 Delete type=2 #11
+2026/12/20-22:35:51.691 323c Level-0 table #14: started
+2026/12/20-22:35:51.775 323c Level-0 table #14: 3566034 bytes OK
+2026/12/20-22:35:51.782 323c Delete type=0 #10
+2026/12/20-22:40:32.391 d78 Compacting 1@0 + 1@1 files
+2026/12/20-22:40:32.422 d78 Generated table #15@0: 1145 keys, 37401 bytes
+2026/12/20-22:40:32.423 d78 Compacted 1@0 + 1@1 files => 37401 bytes
+2026/12/20-22:40:32.425 d78 compacted to: files[ 0 1 1 0 0 0 0 ]
+2026/12/20-22:40:32.427 d78 Delete type=2 #12
+2026/12/20-22:40:32.427 d78 Delete type=2 #14
+2026/12/20-22:40:40.184 d78 Compacting 1@1 + 1@2 files
+2026/12/20-22:40:40.216 d78 Generated table #16@1: 81 keys, 28642 bytes
+2026/12/20-22:40:40.216 d78 Compacted 1@1 + 1@2 files => 28642 bytes
+2026/12/20-22:40:40.217 d78 compacted to: files[ 0 0 1 0 0 0 0 ]
+2026/12/20-22:40:40.218 d78 Delete type=2 #5
+2026/12/20-22:40:40.218 d78 Delete type=2 #15
+2026/12/20-22:41:56.363 384c Level-0 table #18: started
+2026/12/20-22:41:56.435 384c Level-0 table #18: 3026259 bytes OK
+2026/12/20-22:41:56.437 384c Delete type=0 #13
+2026/12/20-22:42:18.883 d78 Compacting 1@1 + 1@2 files
+2026/12/20-22:42:18.914 d78 Generated table #19@1: 97 keys, 17158 bytes
+2026/12/20-22:42:18.914 d78 Compacted 1@1 + 1@2 files => 17158 bytes
+2026/12/20-22:42:18.917 d78 compacted to: files[ 0 0 1 0 0 0 0 ]
+2026/12/20-22:42:18.918 d78 Delete type=2 #16
+2026/12/20-22:42:18.918 d78 Delete type=2 #18
+2026/12/20-22:44:32.538 323c Level-0 table #21: started
+2026/12/20-22:44:32.687 323c Level-0 table #21: 2859214 bytes OK
+2026/12/20-22:44:32.691 323c Delete type=0 #17
+2026/12/20-22:44:35.362 323c Level-0 table #23: started
+2026/12/20-22:44:35.430 323c Level-0 table #23: 2530363 bytes OK
+2026/12/20-22:44:35.434 323c Delete type=0 #20
+2026/12/20-22:44:39.385 384c Compacting 1@1 + 1@2 files
+2026/12/20-22:44:39.424 384c Generated table #24@1: 100 keys, 36317 bytes
+2026/12/20-22:44:39.424 384c Compacted 1@1 + 1@2 files => 36317 bytes
+2026/12/20-22:44:39.425 384c compacted to: files[ 1 0 1 0 0 0 0 ]
+2026/12/20-22:44:39.787 d78 Moved #23 to level-1 2530363 bytes OK: files[ 0 1 1 0 0 0 0 ]
+2026/12/20-22:45:24.510 d78 Compacting 1@1 + 1@2 files
+2026/12/20-22:45:24.545 d78 Generated table #25@1: 100 keys, 59731 bytes
+2026/12/20-22:45:24.545 d78 Compacted 1@1 + 1@2 files => 59731 bytes
+2026/12/20-22:45:24.548 d78 compacted to: files[ 0 0 1 0 0 0 0 ]
+2026/12/20-22:45:24.549 d78 Delete type=2 #19
+2026/12/20-22:45:24.549 d78 Delete type=2 #21
+2026/12/20-22:45:38.576 323c Level-0 table #27: started
+2026/12/20-22:45:38.803 323c Level-0 table #27: 3165686 bytes OK
+2026/12/20-22:45:38.807 323c Delete type=0 #22
+2026/12/20-22:45:38.808 323c Delete type=2 #23
+2026/12/20-22:45:38.808 323c Delete type=2 #24
+2026/12/20-22:47:00.065 323c Compacting 1@1 + 1@2 files
+2026/12/20-22:47:00.128 323c Generated table #28@1: 106 keys, 16168 bytes
+2026/12/20-22:47:00.128 323c Compacted 1@1 + 1@2 files => 16168 bytes
+2026/12/20-22:47:00.131 323c compacted to: files[ 0 0 1 0 0 0 0 ]
+2026/12/20-22:47:00.134 323c Delete type=2 #25
+2026/12/20-22:47:00.134 323c Delete type=2 #27

@@ -1,2 +1,5 @@
 rich
 python-dotenv
+rich
+python-dotenv
+playwright

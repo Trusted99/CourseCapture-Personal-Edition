@@ -1,3 +1,4 @@
+from app.browser.session import start_browser_session
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -68,10 +69,7 @@ def run_application():
         )
 
         if choice == "1":
-            console.print(
-                "[yellow]Course creation will be implemented "
-                "in Milestone 2.[/yellow]"
-            )
+            start_browser_session()
 
         elif choice == "2":
             console.print(

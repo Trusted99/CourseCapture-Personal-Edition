@@ -16,3 +16,8 @@ logs/*
 
 # Keep folder structure
 !.gitkeep
+# Browser profile and authentication data
+data/browser_profile/
+# Dedicated Chrome authentication profile
+data/chrome_profile/
+data/browser_profile/
