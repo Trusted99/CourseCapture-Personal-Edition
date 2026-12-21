@@ -1,0 +1,86 @@
+
+from rich.console import Console
+from rich.panel import Panel
+
+from app.extractor.url_extractor import (
+    extract_from_url,
+    validate_url
+)
+from app.organizer.course_manager import save_lesson
+
+console = Console()
+
+
+def start_url_extraction():
+
+    console.print(
+        Panel(
+            "[bold cyan]DIRECT URL EXTRACTION[/bold cyan]\n"
+            "Extract content from publicly accessible webpages.",
+            border_style="cyan"
+        )
+    )
+
+    course_name = console.input(
+        "\n[bold cyan]Enter the course name: [/bold cyan]"
+    ).strip()
+
+    if not course_name:
+        console.print("[red]Course name cannot be empty.[/red]")
+        return
+
+    url = console.input(
+        "\n[bold cyan]Paste the lesson URL: [/bold cyan]"
+    ).strip()
+
+    if not validate_url(url):
+        console.print("[red]Invalid webpage URL.[/red]")
+        return
+
+    console.print("\n[cyan]Retrieving webpage...[/cyan]")
+
+    try:
+        lesson = extract_from_url(url)
+
+        console.print(
+            Panel(
+                f"[bold]Title:[/bold] {lesson['title']}\n"
+                f"[bold]Words:[/bold] {lesson['word_count']}\n"
+                f"[bold]Content blocks:[/bold] {len(lesson['blocks'])}",
+                title="Content Preview",
+                border_style="cyan"
+            )
+        )
+
+        confirmation = console.input(
+            "\nSave this lesson? (y/n): "
+        ).strip().lower()
+
+        if confirmation != "y":
+            console.print("[yellow]Lesson not saved.[/yellow]")
+            return
+
+        result = save_lesson(course_name, lesson)
+
+        if result["status"] == "saved":
+            console.print(
+                Panel(
+                    f"[bold green]Lesson saved successfully![/bold green]\n\n"
+                    f"File: {result['path']}",
+                    title="Extraction Complete",
+                    border_style="green"
+                )
+            )
+
+        elif result["status"] == "duplicate":
+            console.print(
+                f"[yellow]Duplicate lesson detected: {result['path']}[/yellow]"
+            )
+
+    except Exception as error:
+        console.print(
+            Panel(
+                f"[bold red]Extraction failed.[/bold red]\n\n{error}",
+                border_style="red"
+            )
+        )

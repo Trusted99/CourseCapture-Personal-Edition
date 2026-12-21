@@ -3,3 +3,5 @@ python-dotenv
 rich
 python-dotenv
 playwright
+requests
+beautifulsoup4

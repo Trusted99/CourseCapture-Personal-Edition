@@ -1,4 +1,5 @@
 from app.browser.session import start_browser_session
+from app.extractor.url_session import start_url_extraction
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -36,6 +37,23 @@ def display_menu():
 
     console.print(table)
 
+
+def display_extraction_menu():
+    table = Table(
+        title="New Course",
+        border_style="cyan"
+    )
+
+    table.add_column("Option", style="bold cyan")
+    table.add_column("Extraction Method", style="white")
+
+    table.add_row("1", "Direct URL Extraction")
+    table.add_row("2", "Authenticated Edge Browser Extraction")
+    table.add_row("3", "Return to Main Menu")
+
+    console.print(table)
+
+
 def show_settings():
     config = load_config()
 
@@ -69,7 +87,22 @@ def run_application():
         )
 
         if choice == "1":
-            start_browser_session()
+            display_extraction_menu()
+
+            extraction_choice = console.input(
+                "\n[bold cyan]Select an option:[/bold cyan] "
+            )
+
+            if extraction_choice == "1":
+                start_url_extraction()
+
+            elif extraction_choice == "2":
+                start_browser_session()
+
+            elif extraction_choice != "3":
+                console.print(
+                    "[bold red]Invalid option. Try again.[/bold red]"
+                )
 
         elif choice == "2":
             console.print(
