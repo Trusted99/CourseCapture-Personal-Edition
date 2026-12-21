@@ -1,4 +1,5 @@
-
+from app.extractor.content import extract_lesson
+from app.organizer.course_manager import save_lesson
 from urllib.parse import urlparse
 
 from playwright.sync_api import (
@@ -32,12 +33,12 @@ def validate_url(url: str) -> bool:
 
 
 def start_browser_session():
-    """Connect to an already authenticated Chrome session."""
+    """Connect to an already authenticated Microsoft Edge session."""
 
     console.print(
         Panel(
             "[bold cyan]COURSE EXTRACTOR BROWSER CONNECTION[/bold cyan]\n"
-            "Connecting to your existing Chrome session...",
+            "Connecting to your existing Microsoft Edge session...",
             border_style="cyan"
         )
     )
@@ -51,7 +52,7 @@ def start_browser_session():
             )
 
             console.print(
-                "[green]Connected to Chrome successfully![/green]"
+                "[green]Connected to Microsoft Edge successfully![/green]"
             )
 
             if not browser.contexts:
@@ -61,6 +62,16 @@ def start_browser_session():
                 return
 
             context = browser.contexts[0]
+
+            course_name = console.input(
+                "\n[bold cyan]Enter the course name: [/bold cyan]"
+            ).strip()
+
+            if not course_name:
+                console.print(
+                    "[red]Course name cannot be empty.[/red]"
+                )
+                return
 
             pages = context.pages
 
@@ -143,8 +154,52 @@ def start_browser_session():
                         if confirmation == "y":
 
                             console.print(
-                                "[bold green]Lesson confirmed![/bold green]"
+                                "\n[cyan]Extracting lesson content...[/cyan]"
                             )
+
+                            try:
+
+                                lesson = extract_lesson(page)
+
+                                result = save_lesson(
+                                    course_name,
+                                    lesson
+                                )
+
+                                if result["status"] == "saved":
+
+                                    console.print(
+                                        Panel(
+                                            f"[bold green]Lesson saved successfully![/bold green]\n\n"
+                                            f"[bold]Title:[/bold] {lesson['title']}\n"
+                                            f"[bold]Words:[/bold] {lesson['word_count']}\n"
+                                            f"[bold]Content blocks:[/bold] {len(lesson['blocks'])}\n"
+                                            f"[bold]File:[/bold] {result['path']}",
+                                            title="Extraction Complete",
+                                            border_style="green"
+                                        )
+                                    )
+
+                                elif result["status"] == "duplicate":
+
+                                    console.print(
+                                        Panel(
+                                            "[yellow]This lesson's content has already "
+                                            "been extracted.[/yellow]\n\n"
+                                            f"Existing file: {result['path']}",
+                                            title="Duplicate Detected",
+                                            border_style="yellow"
+                                        )
+                                    )
+
+                            except Exception as error:
+
+                                console.print(
+                                    Panel(
+                                        f"[bold red]Extraction failed.[/bold red]\n\n{error}",
+                                        border_style="red"
+                                    )
+                                )
 
                         else:
 
@@ -168,7 +223,7 @@ def start_browser_session():
                 elif choice == "3":
 
                     console.print(
-                        "[yellow]Continue browsing in Chrome, "
+                        "[yellow]Continue browsing in Microsoft Edge, "
                         "then return here.[/yellow]"
                     )
 
@@ -184,7 +239,7 @@ def start_browser_session():
                 elif choice == "4":
 
                     console.print(
-                        "[green]Disconnecting from Chrome...[/green]"
+                        "[green]Disconnecting from Microsoft Edge...[/green]"
                     )
                     break
 
@@ -195,15 +250,15 @@ def start_browser_session():
                     )
 
             # Disconnect Playwright without intentionally
-            # closing your separately launched Chrome browser.
+            # closing your separately launched Microsoft Edge browser.
 
         except Exception as error:
 
             console.print(
                 Panel(
-                    f"[bold red]Could not connect to Chrome.[/bold red]\n\n"
+                    f"[bold red]Could not connect to Microsoft Edge.[/bold red]\n\n"
                     f"{error}\n\n"
-                    "Make sure Chrome is running with remote debugging "
+                    "Make sure Microsoft Edge is running with remote debugging "
                     "enabled on port 9222.",
                     border_style="red"
                 )
