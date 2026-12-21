@@ -1,7 +1,7 @@
 
 import re
-import hashlib
-from datetime import datetime, timezone
+
+from app.extractor.lesson_schema import build_lesson
 
 
 def extract_lesson(page):
@@ -13,16 +13,87 @@ def extract_lesson(page):
     raw_content = page.evaluate("""
     () => {
 
-        const root =
-            document.querySelector('main') ||
-            document.querySelector('article') ||
-            document.querySelector('[role="main"]') ||
-            document.body;
+        const contentRootSelectors = [
+            'article',
+            'main',
+            '[role="main"]',
+            '[itemprop="articleBody"]',
+            '[data-testid*="lesson-content" i]',
+            '[data-testid*="course-content" i]',
+            '[class*="lesson-content" i]',
+            '[id*="lesson-content" i]',
+            '[class*="course-content" i]',
+            '[id*="course-content" i]',
+            '[class*="learning-content" i]',
+            '[id*="learning-content" i]',
+            '[class*="lecture-content" i]',
+            '[id*="lecture-content" i]'
+        ];
+
+        const excludedTags = new Set([
+            'script', 'style', 'noscript', 'nav', 'footer',
+            'aside', 'form', 'button', 'iframe'
+        ]);
+        const excludedRoles = new Set([
+            'navigation', 'banner', 'contentinfo', 'complementary'
+        ]);
+        const noiseMarker = /advert|cookie|consent|recommend|related|sidebar|promo|onetrust|sponsored|(?:^|[-_])ads?(?:[-_]|$)/i;
+        const fallbackRoot = document.body || document.documentElement;
+
+        function hasNoiseMarker(element) {
+            const values = [
+                element.id,
+                element.getAttribute('aria-label') || '',
+                element.getAttribute('title') || '',
+                element.getAttribute('data-testid') || '',
+                ...Array.from(element.classList)
+            ];
+
+            return values.some(value => noiseMarker.test(value));
+        }
+
+        function isExcluded(element, root, bodyFallback) {
+            let current = element;
+
+            while (current) {
+                const tag = current.tagName.toLowerCase();
+                const role = (current.getAttribute('role') || '').toLowerCase();
+
+                if (
+                    excludedTags.has(tag) ||
+                    (bodyFallback && tag === 'header') ||
+                    excludedRoles.has(role) ||
+                    hasNoiseMarker(current)
+                ) {
+                    return true;
+                }
+
+                if (current === root) break;
+                current = current.parentElement;
+            }
+
+            return false;
+        }
+
+        let root = fallbackRoot;
+        let bodyFallback = true;
+
+        for (const selector of contentRootSelectors) {
+            for (const candidate of document.querySelectorAll(selector)) {
+                if (!isExcluded(candidate, fallbackRoot, true)) {
+                    root = candidate;
+                    bodyFallback = false;
+                    break;
+                }
+            }
+
+            if (!bodyFallback) break;
+        }
 
         const selectors = [
-            'h1', 'h2', 'h3', 'h4',
+            'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
             'p', 'li', 'blockquote',
-            'pre', 'table'
+            'pre', 'table', 'img'
         ];
 
         const elements = root.querySelectorAll(
@@ -30,7 +101,6 @@ def extract_lesson(page):
         );
 
         const blocks = [];
-        const seen = new Set();
 
         function isVisible(element) {
             const style = window.getComputedStyle(element);
@@ -48,11 +118,159 @@ def extract_lesson(page):
                 .trim();
         }
 
+        function hasOverlappingParent(element, tag) {
+            let current = element.parentElement;
+
+            while (current && root.contains(current)) {
+                const parentTag = current.tagName.toLowerCase();
+
+                if (parentTag === 'table' || parentTag === 'pre') {
+                    return true;
+                }
+
+                if (
+                    parentTag === 'li' &&
+                    !['li', 'table', 'pre', 'blockquote', 'img'].includes(tag)
+                ) {
+                    return true;
+                }
+
+                if (
+                    parentTag === 'blockquote' &&
+                    !['blockquote', 'table', 'pre', 'li', 'img'].includes(tag)
+                ) {
+                    return true;
+                }
+
+                if (current === root) break;
+                current = current.parentElement;
+            }
+
+            return false;
+        }
+
+        function textWithoutNestedBlocks(element) {
+            const clone = element.cloneNode(true);
+
+            clone.querySelectorAll(
+                'ul, ol, pre, table, blockquote'
+            ).forEach(nested => nested.remove());
+
+            return cleanText(clone.innerText);
+        }
+
+        function tableCaption(table) {
+            const caption = Array.from(table.children).find(
+                child => child.tagName.toLowerCase() === 'caption'
+            );
+            if (caption) return cleanText(caption.innerText);
+
+            const figure = table.closest('figure');
+            const figureCaption = figure
+                ? figure.querySelector('figcaption')
+                : null;
+            return figureCaption ? cleanText(figureCaption.innerText) : '';
+        }
+
+        function codeLanguage(element) {
+            const code = element.querySelector('code');
+            const candidates = code ? [code, element] : [element];
+            const attributes = [
+                'data-code-language',
+                'data-language',
+                'data-lang',
+                'language',
+                'lang'
+            ];
+            const languageValue = /^[a-z0-9_+#.-]+$/i;
+            const languageClass = /^(?:language|lang|highlight-source)-([a-z0-9_+#.-]+)$/i;
+
+            for (const candidate of candidates) {
+                for (const attribute of attributes) {
+                    const value = candidate.getAttribute(attribute);
+                    if (value) {
+                        const trimmedValue = value.trim();
+                        const classMatch = trimmedValue.match(languageClass);
+                        if (classMatch) return classMatch[1].toLowerCase();
+                        if (languageValue.test(trimmedValue)) {
+                            return trimmedValue.toLowerCase();
+                        }
+                    }
+                }
+
+                for (const className of candidate.classList) {
+                    const match = className.match(languageClass);
+                    if (match) return match[1].toLowerCase();
+                }
+            }
+
+            return null;
+        }
+
+        function codeText(element) {
+            const clone = element.cloneNode(true);
+            clone.querySelectorAll('br').forEach(lineBreak => {
+                lineBreak.replaceWith(document.createTextNode('\\n'));
+            });
+            return clone.textContent;
+        }
+
+        function parseDimension(value) {
+            const dimension = Number.parseInt(value || '', 10);
+            return Number.isFinite(dimension) && dimension > 0
+                ? dimension
+                : null;
+        }
+
+        function isRelevantImage(element, alt, caption, figure, width, height, source) {
+            const decorativeMarker = /\\b(?:logo|branding?|favicon|tracking|pixel|spacer|sprite)\\b/i;
+            const genericAlt = /^(?:(?:site|company|brand|course|organization|university|application)\\s+)?(?:logo|icon|avatar|tracking pixel|spacer)$/i;
+            const markers = [
+                source || '',
+                element.id,
+                element.getAttribute('title') || '',
+                ...Array.from(element.classList)
+            ];
+
+            if (markers.some(value => decorativeMarker.test(value))) {
+                return false;
+            }
+
+            if (genericAlt.test(alt) && !caption) return false;
+            if (width === 1 || height === 1) return false;
+
+            const hasUsefulText = Boolean(alt || caption);
+            if (
+                width !== null &&
+                height !== null &&
+                width <= 24 &&
+                height <= 24 &&
+                !hasUsefulText
+            ) {
+                return false;
+            }
+
+            const decorativeRole = (
+                element.getAttribute('role') === 'presentation' ||
+                element.getAttribute('aria-hidden') === 'true'
+            );
+            if (decorativeRole && !caption) return false;
+
+            return Boolean(alt || caption || figure);
+        }
+
         for (const element of elements) {
 
-            if (!isVisible(element)) continue;
+            if (
+                !isVisible(element) ||
+                isExcluded(element, root, bodyFallback)
+            ) {
+                continue;
+            }
 
             const tag = element.tagName.toLowerCase();
+
+            if (hasOverlappingParent(element, tag)) continue;
 
             let block = {
                 type: tag,
@@ -60,41 +278,117 @@ def extract_lesson(page):
                 data: null
             };
 
-            if (tag === 'table') {
-
-                const rows = Array.from(element.rows).map(
-                    row => Array.from(row.cells).map(
-                        cell => cleanText(cell.innerText)
-                    )
+            if (tag === 'img') {
+                const figure = element.closest('figure');
+                const alt = cleanText(
+                    element.getAttribute('alt') ||
+                    element.getAttribute('aria-label') ||
+                    ''
                 );
+                const captionElement = figure
+                    ? figure.querySelector('figcaption')
+                    : null;
+                const caption = captionElement
+                    ? cleanText(captionElement.innerText)
+                    : '';
+                const source = (
+                    element.getAttribute('data-src') ||
+                    element.getAttribute('data-original') ||
+                    element.getAttribute('src') ||
+                    element.currentSrc
+                );
+                let sourceUrl = source || null;
+                if (source) {
+                    try {
+                        sourceUrl = new URL(source, document.baseURI).href;
+                    } catch (error) {
+                        sourceUrl = null;
+                    }
+                }
+                const width = element.naturalWidth ||
+                    parseDimension(element.getAttribute('width'));
+                const height = element.naturalHeight ||
+                    parseDimension(element.getAttribute('height'));
 
-                if (!rows.length) continue;
+                if (!isRelevantImage(
+                    element,
+                    alt,
+                    caption,
+                    figure,
+                    width,
+                    height,
+                    sourceUrl
+                )) {
+                    continue;
+                }
+
+                block = {
+                    type: 'image',
+                    text: caption || alt,
+                    data: {src: sourceUrl},
+                    source_url: sourceUrl,
+                    alt_text: alt,
+                    alt: alt,
+                    caption: caption || null,
+                    local_path: null,
+                    dimensions: {width: width, height: height}
+                };
+
+            } else if (tag === 'table') {
+
+                const rows = [];
+                const headerCells = [];
+
+                for (const row of element.querySelectorAll('tr')) {
+                    if (row.closest('table') !== element) continue;
+
+                    const cells = Array.from(row.cells);
+                    const isHeaderRow = Boolean(row.closest('thead'));
+                    rows.push(
+                        cells.map(cell => cleanText(cell.innerText))
+                    );
+                    headerCells.push(
+                        cells.map(
+                            cell => (
+                                isHeaderRow ||
+                                cell.tagName.toLowerCase() === 'th' ||
+                                Boolean(cell.getAttribute('scope'))
+                            )
+                        )
+                    );
+                }
+
+                const caption = tableCaption(element);
+                if (!rows.length && !caption) continue;
 
                 block.data = rows;
+                block.header_cells = headerCells;
+                block.caption = caption || null;
                 block.text = rows
                     .map(row => row.join(' | '))
                     .join('\\n');
 
             } else {
 
-                block.text = cleanText(element.innerText);
+                if (tag === 'pre') {
+                    block.text = codeText(element);
+                    const language = codeLanguage(element);
+                    if (language) block.language = language;
+                } else {
+                    block.text = (
+                        tag === 'li' || tag === 'blockquote'
+                            ? textWithoutNestedBlocks(element)
+                            : cleanText(element.innerText)
+                    );
+                }
 
                 if (tag === 'li') {
                     block.type = 'list_item';
                 }
-
-                if (tag === 'pre') {
-                    block.text = element.innerText.trim();
-                }
             }
 
-            if (!block.text) continue;
+            if (!block.text.trim() && tag !== 'img') continue;
 
-            const key = block.type + ':' + block.text;
-
-            if (seen.has(key)) continue;
-
-            seen.add(key);
             blocks.push(block);
         }
 
@@ -111,26 +405,16 @@ def extract_lesson(page):
 
     blocks = raw_content.get("blocks", [])
 
-    if not blocks:
+    lesson = build_lesson(
+        title=raw_content.get("title", "Untitled Lesson"),
+        url=raw_content.get("url", page.url),
+        blocks=blocks,
+        source_type="edge_browser",
+    )
+
+    if not lesson["blocks"]:
         raise ValueError(
             "No readable lesson content was found."
         )
 
-    normalized_text = "\\n".join(
-        block["text"] for block in blocks
-    )
-
-    content_hash = hashlib.sha256(
-        normalized_text.encode("utf-8")
-    ).hexdigest()
-
-    return {
-        "title": raw_content.get("title", "Untitled Lesson"),
-        "url": raw_content.get("url", page.url),
-        "extracted_at": datetime.now(
-            timezone.utc
-        ).isoformat(),
-        "content_hash": content_hash,
-        "word_count": len(normalized_text.split()),
-        "blocks": blocks
-    }
+    return lesson

@@ -1,4 +1,5 @@
 from app.extractor.content import extract_lesson
+from app.extractor.image_assets import fetch_authenticated_image
 from app.organizer.course_manager import save_lesson
 from urllib.parse import urlparse
 
@@ -161,10 +162,28 @@ def start_browser_session():
 
                                 lesson = extract_lesson(page)
 
+                                def fetch_image(source_url):
+                                    return fetch_authenticated_image(
+                                        context,
+                                        source_url,
+                                        page.url,
+                                    )
+
                                 result = save_lesson(
                                     course_name,
-                                    lesson
+                                    lesson,
+                                    image_fetcher=fetch_image,
                                 )
+
+                                for image_error in result.get(
+                                    "image_errors",
+                                    []
+                                ):
+                                    console.print(
+                                        f"Image not saved: {image_error}",
+                                        style="yellow",
+                                        markup=False,
+                                    )
 
                                 if result["status"] == "saved":
 

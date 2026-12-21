@@ -1,9 +1,94 @@
 
 import json
 import re
+from urllib.parse import urlsplit, urlunsplit
 
 from pathlib import Path
 from app.core.config import get_project_path
+from app.extractor.image_assets import download_lesson_images
+from app.extractor.lesson_schema import (
+    calculate_content_hash,
+    calculate_legacy_content_hash,
+    normalize_blocks,
+)
+
+
+def _has_conflicting_structures(existing_blocks, incoming_blocks):
+    existing = normalize_blocks(existing_blocks)
+    incoming = normalize_blocks(incoming_blocks)
+
+    if [block["type"] for block in existing] != [
+        block["type"] for block in incoming
+    ]:
+        return True
+
+    for existing_block, incoming_block in zip(existing, incoming):
+        block_type = existing_block["type"]
+
+        if block_type == "image":
+            for field in ("source_url", "alt_text", "caption"):
+                existing_value = existing_block.get(field)
+                incoming_value = incoming_block.get(field)
+                if (
+                    existing_value
+                    and incoming_value
+                    and existing_value != incoming_value
+                ):
+                    return True
+
+        if block_type == "table":
+            if existing_block.get("data") != incoming_block.get("data"):
+                return True
+            existing_headers = existing_block.get("header_cells")
+            incoming_headers = incoming_block.get("header_cells")
+            if (
+                existing_headers is not None
+                and incoming_headers is not None
+                and existing_headers != incoming_headers
+            ):
+                return True
+            existing_caption = existing_block.get("caption")
+            incoming_caption = incoming_block.get("caption")
+            if (
+                existing_caption
+                and incoming_caption
+                and existing_caption != incoming_caption
+            ):
+                return True
+
+        if block_type == "heading":
+            if existing_block["level"] != incoming_block["level"]:
+                return True
+
+        if block_type == "code":
+            existing_language = existing_block.get("language")
+            incoming_language = incoming_block.get("language")
+            if (
+                existing_language
+                and incoming_language
+                and existing_language != incoming_language
+            ):
+                return True
+
+    return False
+
+
+def _lesson_url_identity(url):
+    if not isinstance(url, str) or not url.strip():
+        return None
+
+    try:
+        parsed = urlsplit(url.strip())
+    except ValueError:
+        return None
+
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.netloc:
+        return None
+
+    return urlunsplit(
+        (scheme, parsed.netloc.lower(), parsed.path or "/", parsed.query, "")
+    )
 
 
 def create_slug(text):
@@ -34,7 +119,7 @@ def get_course_directory(course_name):
     return course_directory
 
 
-def save_lesson(course_name, lesson):
+def save_lesson(course_name, lesson, image_fetcher=None):
 
     course_directory = get_course_directory(
         course_name
@@ -48,6 +133,8 @@ def save_lesson(course_name, lesson):
     )
 
     content_hash = lesson["content_hash"]
+    lesson_url = _lesson_url_identity(lesson.get("url"))
+    changed_versions = []
 
     # Check for previously saved identical content.
     for existing_file in lessons_directory.glob("*.json"):
@@ -61,38 +148,99 @@ def save_lesson(course_name, lesson):
 
                 existing_lesson = json.load(file)
 
-            if existing_lesson.get("content_hash") == content_hash:
+            if not isinstance(existing_lesson, dict):
+                continue
+
+            if (
+                lesson_url
+                and _lesson_url_identity(existing_lesson.get("url"))
+                == lesson_url
+            ):
+                changed_versions.append(existing_file)
+
+            existing_blocks = existing_lesson.get("blocks")
+            if isinstance(existing_blocks, list):
+                same_content = (
+                    calculate_content_hash(existing_blocks) == content_hash
+                )
+                if not same_content:
+                    same_content = (
+                        calculate_legacy_content_hash(existing_blocks)
+                        == calculate_legacy_content_hash(lesson["blocks"])
+                        and not _has_conflicting_structures(
+                            existing_blocks,
+                            lesson["blocks"],
+                        )
+                    )
+            else:
+                same_content = (
+                    existing_lesson.get("content_hash") == content_hash
+                )
+
+            if same_content:
 
                 return {
                     "status": "duplicate",
+                    "change_status": "duplicate",
                     "path": str(existing_file)
                 }
 
-        except (json.JSONDecodeError, OSError):
+        except (
+            json.JSONDecodeError,
+            OSError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ):
             continue
+
+    image_errors = []
+    if image_fetcher is not None:
+        asset_directory = (
+            course_directory
+            / "assets"
+            / f"{create_slug(lesson['title'])}_{content_hash[:10]}"
+        )
+        image_errors = download_lesson_images(
+            lesson,
+            course_directory,
+            asset_directory,
+            image_fetcher,
+        )
 
     lesson_slug = create_slug(lesson["title"])
 
-    filename = (
-        f"{lesson_slug}_{content_hash[:10]}.json"
-    )
+    suffix = 0
+    while True:
+        filename = f"{lesson_slug}_{content_hash[:10]}"
+        if suffix:
+            filename = f"{filename}_{suffix}"
+        file_path = lessons_directory / f"{filename}.json"
 
-    file_path = lessons_directory / filename
+        try:
+            with open(file_path, "x", encoding="utf-8") as file:
+                json.dump(
+                    lesson,
+                    file,
+                    indent=4,
+                    ensure_ascii=False,
+                )
+            break
+        except FileExistsError:
+            suffix += 1
 
-    with open(
-        file_path,
-        "w",
-        encoding="utf-8"
-    ) as file:
-
-        json.dump(
-            lesson,
-            file,
-            indent=4,
-            ensure_ascii=False
-        )
-
-    return {
+    result = {
         "status": "saved",
-        "path": str(file_path)
+        "path": str(file_path),
+        "change_status": "updated" if changed_versions else "new",
     }
+    if changed_versions:
+        previous_path = max(
+            changed_versions,
+            key=lambda path: path.stat().st_mtime,
+        )
+        result["previous_path"] = str(previous_path)
+    if image_fetcher is not None:
+        result["image_errors"] = image_errors
+
+    return result

@@ -6,6 +6,7 @@ from app.extractor.url_extractor import (
     extract_from_url,
     validate_url
 )
+from app.extractor.image_assets import fetch_public_image
 from app.organizer.course_manager import save_lesson
 
 console = Console()
@@ -60,7 +61,18 @@ def start_url_extraction():
             console.print("[yellow]Lesson not saved.[/yellow]")
             return
 
-        result = save_lesson(course_name, lesson)
+        result = save_lesson(
+            course_name,
+            lesson,
+            image_fetcher=fetch_public_image,
+        )
+
+        for image_error in result.get("image_errors", []):
+            console.print(
+                f"Image not saved: {image_error}",
+                style="yellow",
+                markup=False,
+            )
 
         if result["status"] == "saved":
             console.print(
