@@ -276,7 +276,9 @@ def calculate_legacy_content_hash(blocks):
     ).hexdigest()
 
 
-def _count_words(blocks):
+def calculate_word_count(blocks):
+    """Count words from normalized blocks without flattening structured data."""
+
     word_count = 0
 
     for block in blocks:
@@ -308,7 +310,7 @@ def build_lesson(title, url, blocks, source_type):
         "url": url,
         "extracted_at": datetime.now(timezone.utc).isoformat(),
         "content_hash": _hash_normalized_blocks(normalized_blocks),
-        "word_count": _count_words(normalized_blocks),
+        "word_count": calculate_word_count(normalized_blocks),
         "blocks": normalized_blocks,
         "source_type": source_type,
     }

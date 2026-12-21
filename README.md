@@ -26,11 +26,32 @@ materials into printable study documents.
 ## Installation
 
 1. Clone or download the project.
-2. Create a Python virtual environment.
-3. Install dependencies:
+2. Create a Python virtual environment:
 
-   pip install -r requirements.txt
+   ```sh
+   python -m venv venv
+   ```
 
-4. Run:
+3. Install project dependencies, including `python-docx`:
 
-   python main.py
+   ```powershell
+   .\venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
+
+   On macOS or Linux, use:
+
+   ```sh
+   ./venv/bin/python -m pip install -r requirements.txt
+   ```
+
+4. Run the application:
+
+   ```powershell
+   .\venv\Scripts\python.exe main.py
+   ```
+
+   On macOS or Linux:
+
+   ```sh
+   ./venv/bin/python main.py
+   ```
