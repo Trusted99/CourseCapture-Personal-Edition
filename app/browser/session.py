@@ -1,14 +1,24 @@
+import json
 import os
 import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 from app.extractor.content import extract_lesson
 from app.extractor.course_discovery import (
     CourseDiscoveryError,
     course_url_from_entry_url,
     discover_course_outline,
     validate_course_url,
+)
+from app.extractor.reading_pilot import (
+    ReadingPilotError,
+    extract_first_pending_reading,
+    pending_reading_items,
+)
+from app.extractor.reading_bulk import (
+    extract_pending_readings,
 )
 from app.extractor.image_assets import fetch_authenticated_image
 from app.organizer.course_manager import save_lesson
@@ -278,6 +288,86 @@ def discover_course_with_edge(course_url):
         raise
     except PlaywrightError as error:
         raise CourseDiscoveryError(
+            f"Could not use the authenticated Edge session: {error}"
+        ) from error
+
+
+def extract_first_pending_reading_with_edge(manifest_path):
+    """Extract one pending Reading through the existing authenticated Edge CDP."""
+
+    endpoint_url = _ensure_edge_cdp()
+    if not endpoint_url:
+        raise ReadingPilotError(
+            "Microsoft Edge is unavailable. Open the authenticated Edge session "
+            "and retry."
+        )
+
+    try:
+        with sync_playwright() as playwright:
+            browser = connect_to_edge(playwright, endpoint_url)
+            if browser is None or not browser.contexts:
+                raise ReadingPilotError(
+                    "No active Edge browser context was found. Open Coursera in "
+                    "Edge and retry."
+                )
+            context = browser.contexts[0]
+            pages = context.pages
+            page = pages[-1] if pages else context.new_page()
+            return extract_first_pending_reading(
+                page,
+                manifest_path,
+                context,
+            )
+    except ReadingPilotError:
+        raise
+    except PlaywrightError as error:
+        raise ReadingPilotError(
+            f"Could not use the authenticated Edge session: {error}"
+        ) from error
+
+
+def extract_pending_readings_with_edge(manifest_path, progress_callback=None):
+    """Extract pending Readings using one connection to the existing Edge session."""
+
+    manifest_path = Path(manifest_path)
+    with manifest_path.open("r", encoding="utf-8") as manifest_file:
+        manifest = json.load(manifest_file)
+    if not pending_reading_items(manifest):
+        return extract_pending_readings(
+            None,
+            manifest_path,
+            None,
+            progress_callback=progress_callback,
+        )
+
+    endpoint_url = _ensure_edge_cdp()
+    if not endpoint_url:
+        raise ReadingPilotError(
+            "Microsoft Edge is unavailable. Open the authenticated Edge session "
+            "and retry."
+        )
+
+    try:
+        with sync_playwright() as playwright:
+            browser = connect_to_edge(playwright, endpoint_url)
+            if browser is None or not browser.contexts:
+                raise ReadingPilotError(
+                    "No active Edge browser context was found. Open Coursera in "
+                    "Edge and retry."
+                )
+            context = browser.contexts[0]
+            pages = context.pages
+            page = pages[-1] if pages else context.new_page()
+            return extract_pending_readings(
+                page,
+                manifest_path,
+                context,
+                progress_callback=progress_callback,
+            )
+    except ReadingPilotError:
+        raise
+    except PlaywrightError as error:
+        raise ReadingPilotError(
             f"Could not use the authenticated Edge session: {error}"
         ) from error
 

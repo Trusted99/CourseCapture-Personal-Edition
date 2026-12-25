@@ -3,6 +3,7 @@ from pathlib import Path
 
 from app.browser.session import (
     discover_course_with_edge,
+    extract_pending_readings_with_edge,
     start_browser_session,
 )
 from app.exporter.document_processor import load_course
@@ -14,6 +15,7 @@ from app.extractor.course_discovery import (
     discover_course_outline,
     validate_course_url,
 )
+from app.extractor.reading_pilot import ReadingPilotError
 from app.organizer.course_manager import save_course_manifest
 from app.extractor.url_session import start_url_extraction
 from rich.console import Console
@@ -67,7 +69,8 @@ def display_extraction_menu():
     table.add_row("1", "Direct URL Extraction")
     table.add_row("2", "Authenticated Edge Browser Extraction")
     table.add_row("3", "Reading-First Course Discovery")
-    table.add_row("4", "Return to Main Menu")
+    table.add_row("4", "Bulk Reading Extraction")
+    table.add_row("5", "Return to Main Menu")
 
     console.print(table)
 
@@ -161,6 +164,185 @@ def start_reading_first_discovery(course_url=None, page=None):
     except (CourseDiscoveryError, OSError, ValueError) as error:
         console.print(
             f"Course discovery failed: {error}",
+            style="red",
+            markup=False,
+        )
+
+
+def _available_course_manifests():
+    courses_directory = Path(get_project_path("data", "courses"))
+    if not courses_directory.is_dir():
+        return []
+    return sorted(
+        (
+            course_directory / "manifest.json"
+            for course_directory in courses_directory.iterdir()
+            if course_directory.is_dir()
+            and (course_directory / "manifest.json").is_file()
+        ),
+        key=lambda path: (path.parent.name.casefold(), path.parent.name),
+    )
+
+
+def _display_manifest_selection(manifests):
+    table = Table(title="Courses with Saved Manifests", border_style="cyan")
+    table.add_column("Option", style="bold cyan")
+    table.add_column("Course", style="white")
+    for index, manifest_path in enumerate(manifests, start=1):
+        table.add_row(
+            str(index),
+            manifest_path.parent.name.replace("-", " ").title(),
+        )
+    table.add_row("0", "Return to main menu")
+    console.print(table)
+
+
+def _display_bulk_reading_progress(event):
+    name = event.get("event")
+    item = event.get("item", {})
+    label = (
+        f"{item.get('module_title', '')} — "
+        f"{item.get('lesson_title', '')}"
+    ).strip(" —")
+
+    if name == "processing":
+        message = (
+            f"Progress {event['position']}/{event['total']}: {label}"
+        )
+        console.print(Text(message, style="cyan"))
+    elif name == "succeeded":
+        console.print(
+            Text(
+                f"Extracted {label}: {event['saved_path']}",
+                style="green",
+            )
+        )
+    elif name == "reused":
+        console.print(
+            Text(
+                f"Already saved {label}: {event['saved_path']}",
+                style="blue",
+            )
+        )
+    elif name == "failed":
+        console.print(
+            Text(f"Failed {label}: {event['error']}", style="red")
+        )
+    elif name == "authentication_expired":
+        console.print(
+            Text(
+                "Authentication expired. Restore the authenticated Edge "
+                "session, then rerun to resume pending lessons.",
+                style="bold red",
+            )
+        )
+
+
+def _display_bulk_reading_report(report):
+    title = (
+        "BULK READING EXTRACTION PAUSED"
+        if report["paused_for_authentication"]
+        else "BULK READING EXTRACTION COMPLETE"
+    )
+    details = [
+        f"Course: {report['course_title']}",
+        f"Total Reading lessons: {report['total_readings']}",
+        f"Pending at start: {report['pending_at_start']}",
+        f"Successful extractions: {len(report['successful_extractions'])}",
+        f"Reused saved lessons: {len(report['reused_saved_lessons'])}",
+        f"Already extracted: {len(report['already_extracted'])}",
+        f"Failures: {len(report['failures'])}",
+        f"Still pending: {len(report['pending'])}",
+    ]
+    console.print(
+        Panel(
+            Text("\n".join(details)),
+            title=title,
+            border_style="yellow" if report["paused_for_authentication"] else "green",
+        )
+    )
+
+    if report["already_extracted"]:
+        console.print("[bold]Already-extracted Reading lessons:[/bold]")
+        for item in report["already_extracted"]:
+            console.print(
+                Text(
+                    f"  {item['module_title']} — {item['lesson_title']}",
+                    style="dim",
+                )
+            )
+    if report["failures"]:
+        console.print("[bold red]Failed Reading lessons:[/bold red]")
+        for item in report["failures"]:
+            console.print(
+                Text(
+                    f"  {item['module_title']} — {item['lesson_title']}: "
+                    f"{item['error']}",
+                    style="red",
+                )
+            )
+    if report["pending"]:
+        console.print("[bold yellow]Lessons still pending:[/bold yellow]")
+        for item in report["pending"]:
+            console.print(
+                Text(
+                    f"  {item['module_title']} — {item['lesson_title']}",
+                    style="yellow",
+                )
+            )
+    if report["non_reading_statuses"]:
+        table = Table(
+            title="Non-Reading items skipped (manifest statuses)",
+            border_style="cyan",
+        )
+        table.add_column("Type", style="white")
+        table.add_column("Status", style="yellow")
+        table.add_column("Count", justify="right", style="dim")
+        for entry in report["non_reading_statuses"]:
+            table.add_row(
+                entry["type"],
+                entry["status"],
+                str(entry["count"]),
+            )
+        console.print(table)
+    if report["paused_for_authentication"]:
+        console.print(
+            "Sign in to Coursera in the existing Edge session and rerun this "
+            "operation. Pending lessons were left unchanged.",
+            style="yellow",
+            markup=False,
+        )
+
+
+def start_bulk_reading_extraction(manifest_path=None):
+    if manifest_path is None:
+        manifests = _available_course_manifests()
+        if not manifests:
+            console.print(
+                "[yellow]No saved course manifests are available.[/yellow]"
+            )
+            return
+        _display_manifest_selection(manifests)
+        choice = _prompt_menu_choice(
+            "\n[bold cyan]Select a course manifest:[/bold cyan] ",
+            {str(index) for index in range(1, len(manifests) + 1)},
+        )
+        if choice in ("back", "main"):
+            return
+        manifest_path = manifests[int(choice) - 1]
+
+    console.print(
+        "[cyan]Starting sequential Reading extraction from the saved manifest...[/cyan]"
+    )
+    try:
+        report = extract_pending_readings_with_edge(
+            manifest_path,
+            progress_callback=_display_bulk_reading_progress,
+        )
+        _display_bulk_reading_report(report)
+    except (ReadingPilotError, OSError, ValueError) as error:
+        console.print(
+            f"Bulk Reading extraction could not start: {error}",
             style="red",
             markup=False,
         )
@@ -425,7 +607,10 @@ def run_application():
             elif extraction_choice == "3":
                 start_reading_first_discovery()
 
-            elif extraction_choice != "4":
+            elif extraction_choice == "4":
+                start_bulk_reading_extraction()
+
+            elif extraction_choice not in ("5",):
                 console.print(
                     "[bold red]Invalid option. Try again.[/bold red]"
                 )

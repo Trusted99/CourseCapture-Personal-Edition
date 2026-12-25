@@ -110,6 +110,87 @@ class LessonSchemaTests(unittest.TestCase):
             changed_paragraph["content_hash"],
         )
 
+    def test_link_destinations_are_preserved_and_included_in_content_identity(self):
+        first = build_lesson(
+            "Course",
+            "https://example.com/lesson",
+            [
+                {
+                    "type": "p",
+                    "text": "Read the guide.",
+                    "data": {
+                        "links": [
+                            {
+                                "text": "guide",
+                                "url": "https://example.com/guide",
+                            }
+                        ]
+                    },
+                }
+            ],
+            "edge_browser",
+        )
+        changed_link = build_lesson(
+            "Course",
+            "https://example.com/lesson",
+            [
+                {
+                    "type": "p",
+                    "text": "Read the guide.",
+                    "data": {
+                        "links": [
+                            {
+                                "text": "guide",
+                                "url": "https://example.com/updated-guide",
+                            }
+                        ]
+                    },
+                }
+            ],
+            "edge_browser",
+        )
+        both_links = build_lesson(
+            "Course",
+            "https://example.com/lesson",
+            [
+                {
+                    "type": "p",
+                    "text": "Read the guide.",
+                    "data": {
+                        "links": [
+                            {
+                                "text": "guide",
+                                "url": "https://example.com/guide",
+                            }
+                        ]
+                    },
+                },
+                {
+                    "type": "p",
+                    "text": "Read the guide.",
+                    "data": {
+                        "links": [
+                            {
+                                "text": "guide",
+                                "url": "https://example.com/updated-guide",
+                            }
+                        ]
+                    },
+                },
+            ],
+            "edge_browser",
+        )
+
+        self.assertEqual(
+            first["blocks"][0]["data"]["links"][0]["url"],
+            "https://example.com/guide",
+        )
+        self.assertNotEqual(
+            first["content_hash"],
+            changed_link["content_hash"],
+        )
+        self.assertEqual(len(both_links["blocks"]), 2)
+
     def test_image_block_has_future_asset_fields(self):
         lesson = build_lesson(
             title="Course",

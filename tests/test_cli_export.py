@@ -118,6 +118,121 @@ class CliExportTests(unittest.TestCase):
         discovery.assert_called_once_with()
         self.assertIn("Reading-First Course Discovery", output)
 
+    def test_new_course_menu_dispatches_bulk_reading_extraction(self):
+        with patch.object(
+            commands,
+            "start_bulk_reading_extraction",
+        ) as extract_readings:
+            output = self.run_app(["1", "4", "5"])
+
+        extract_readings.assert_called_once_with()
+        self.assertIn("Bulk Reading Extraction", output)
+
+    def test_bulk_reading_cli_reports_progress_failures_and_pending_items(self):
+        console = self.install_console()
+        report = {
+            "course_title": "Course Example",
+            "total_readings": 3,
+            "pending_at_start": 2,
+            "successful_extractions": [],
+            "reused_saved_lessons": [],
+            "already_extracted": [],
+            "failures": [
+                {
+                    "module_title": "Module 1",
+                    "lesson_title": "Failed Reading",
+                    "error": "Page timed out",
+                }
+            ],
+            "paused_for_authentication": True,
+            "authentication_message": "Sign in again in Edge.",
+            "pending": [
+                {
+                    "module_title": "Module 1",
+                    "lesson_title": "Failed Reading",
+                },
+                {
+                    "module_title": "Module 2",
+                    "lesson_title": "Not Attempted",
+                },
+            ],
+            "non_reading_statuses": [
+                {"type": "video", "status": "skipped", "count": 3}
+            ],
+        }
+
+        def run_bulk(manifest_path, progress_callback):
+            progress_callback(
+                {
+                    "event": "processing",
+                    "position": 1,
+                    "total": 2,
+                    "item": {
+                        "module_title": "Module 1",
+                        "lesson_title": "Failed Reading",
+                    },
+                }
+            )
+            return report
+
+        with patch.object(
+            commands,
+            "extract_pending_readings_with_edge",
+            side_effect=run_bulk,
+        ) as extract_readings:
+            commands.start_bulk_reading_extraction(self.root / "manifest.json")
+
+        extract_readings.assert_called_once()
+        output = self.output.getvalue()
+        self.assertIn("Progress 1/2: Module 1 — Failed Reading", output)
+        self.assertIn("BULK READING EXTRACTION PAUSED", output)
+        self.assertIn("Failed Reading lessons", output)
+        self.assertIn("Not Attempted", output)
+        self.assertIn("video", output)
+        self.assertIn("skipped", output)
+        self.assertIn(
+            "Sign in to Coursera in the existing Edge session",
+            output,
+        )
+
+    def test_bulk_reading_cli_selects_a_saved_manifest_without_lesson_files(self):
+        manifest_path = self.course_directory / "manifest.json"
+        self.course_directory.mkdir(parents=True)
+        manifest_path.write_text("{}", encoding="utf-8")
+        self.install_console()
+        report = {
+            "course_title": "Course Example",
+            "total_readings": 0,
+            "pending_at_start": 0,
+            "successful_extractions": [],
+            "reused_saved_lessons": [],
+            "already_extracted": [],
+            "failures": [],
+            "paused_for_authentication": False,
+            "pending": [],
+            "non_reading_statuses": [],
+        }
+
+        with (
+            patch.object(commands.console, "input", return_value="1"),
+            patch.object(
+                commands,
+                "get_project_path",
+                return_value=self.courses_directory,
+            ),
+            patch.object(
+                commands,
+                "extract_pending_readings_with_edge",
+                return_value=report,
+            ) as extract_readings,
+        ):
+            commands.start_bulk_reading_extraction()
+
+        extract_readings.assert_called_once_with(
+            manifest_path,
+            progress_callback=commands._display_bulk_reading_progress,
+        )
+
     def test_individual_lesson_export_supports_each_format_and_skips_malformed(self):
         lesson_path = self.write_lesson()
         (self.lessons_directory / "broken.json").write_text(

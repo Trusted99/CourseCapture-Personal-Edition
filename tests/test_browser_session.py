@@ -1,7 +1,9 @@
 import inspect
+import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from app.browser import session
@@ -279,6 +281,110 @@ class BrowserSessionTests(unittest.TestCase):
         self.assertEqual(result, expected_manifest)
         connect.assert_called_once_with(playwright, "http://127.0.0.1:9222")
         discover.assert_called_once_with(page, "https://www.coursera.org/learn/course-id")
+
+    def test_bulk_reading_reuses_one_authenticated_edge_connection(self):
+        manifest = {
+            "course_title": "Course",
+            "modules": [
+                {
+                    "module_title": "Module 1",
+                    "items": [
+                        {
+                            "title": "Reading",
+                            "type": "reading",
+                            "url": "https://www.coursera.org/learn/course/reading/1",
+                            "status": "pending",
+                        }
+                    ],
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            manifest_path = Path(temporary_directory) / "manifest.json"
+            manifest_path.write_text(
+                json.dumps(manifest),
+                encoding="utf-8",
+            )
+            browser = mock.Mock()
+            context = mock.Mock()
+            page = mock.Mock()
+            browser.contexts = [context]
+            context.pages = [page]
+            playwright = mock.Mock()
+            playwright_context = mock.MagicMock()
+            playwright_context.__enter__.return_value = playwright
+            progress_callback = mock.Mock()
+            expected_report = {"successful_extractions": []}
+
+            with (
+                mock.patch.object(
+                    session,
+                    "_ensure_edge_cdp",
+                    return_value="http://127.0.0.1:9222",
+                ),
+                mock.patch.object(
+                    session,
+                    "sync_playwright",
+                    return_value=playwright_context,
+                ),
+                mock.patch.object(
+                    session,
+                    "connect_to_edge",
+                    return_value=browser,
+                ) as connect,
+                mock.patch.object(
+                    session,
+                    "extract_pending_readings",
+                    return_value=expected_report,
+                ) as extract,
+            ):
+                result = session.extract_pending_readings_with_edge(
+                    manifest_path,
+                    progress_callback,
+                )
+
+        self.assertEqual(result, expected_report)
+        connect.assert_called_once_with(playwright, "http://127.0.0.1:9222")
+        extract.assert_called_once_with(
+            page,
+            manifest_path,
+            context,
+            progress_callback=progress_callback,
+        )
+
+    def test_bulk_reading_with_no_pending_items_does_not_connect_to_edge(self):
+        manifest = {
+            "course_title": "Course",
+            "modules": [
+                {
+                    "module_title": "Module 1",
+                    "items": [
+                        {
+                            "title": "Reading",
+                            "type": "reading",
+                            "url": "https://www.coursera.org/learn/course/reading/1",
+                            "status": "extracted",
+                        }
+                    ],
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            manifest_path = Path(temporary_directory) / "manifest.json"
+            manifest_path.write_text(
+                json.dumps(manifest),
+                encoding="utf-8",
+            )
+            with mock.patch.object(
+                session,
+                "_ensure_edge_cdp",
+                side_effect=AssertionError("No pending items require Edge"),
+            ):
+                report = session.extract_pending_readings_with_edge(manifest_path)
+
+        self.assertEqual(report["pending_at_start"], 0)
+        self.assertEqual(len(report["already_extracted"]), 1)
+        self.assertEqual(report["pending"], [])
 
     def test_invalid_course_url_does_not_start_or_connect_edge(self):
         with mock.patch.object(session, "_ensure_edge_cdp") as ensure_edge:

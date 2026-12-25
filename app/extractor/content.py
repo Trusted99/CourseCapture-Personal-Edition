@@ -42,7 +42,7 @@ def extract_lesson(page):
             'menu', 'menubar', 'menuitem', 'toolbar', 'tablist',
             'progressbar', 'status'
         ]);
-        const noiseMarker = /advert|cookie|consent|recommend|related|sidebar|promo|onetrust|sponsored|progress|completion|feedback|(?:^|[-_])(?:menu|toolbar|control|course[-_]outline|lesson[-_]navigation)(?:[-_]|$)|(?:^|[-_])ads?(?:[-_]|$)/i;
+        const noiseMarker = /advert|cookie|consent|recommend|related|sidebar|promo|onetrust|sponsored|progress|complet(?:e|ed|ion)|feedback|(?:^|[-_])(?:menu|toolbar|control|course[-_]outline|lesson[-_]navigation)(?:[-_]|$)|(?:^|[-_])ads?(?:[-_]|$)/i;
 
         function isVisible(element) {
             const style = window.getComputedStyle(element);
@@ -252,6 +252,42 @@ def extract_lesson(page):
             return cleanText(clone.innerText);
         }
 
+        function linksIn(element) {
+            const seen = new Set();
+            return Array.from(element.querySelectorAll('a[href]'))
+                .filter(
+                    anchor => isVisible(anchor) &&
+                        !isExcluded(anchor, root)
+                )
+                .map(anchor => {
+                    const text = cleanText(
+                        anchor.innerText ||
+                        anchor.getAttribute('aria-label') ||
+                        ''
+                    );
+                    let url = null;
+                    try {
+                        url = new URL(
+                            anchor.getAttribute('href'),
+                            document.baseURI
+                        ).href;
+                    } catch (error) {
+                        return null;
+                    }
+                    if (
+                        !text ||
+                        !url ||
+                        !/^(https?:|mailto:)/i.test(url) ||
+                        seen.has(url)
+                    ) {
+                        return null;
+                    }
+                    seen.add(url);
+                    return {text: text, url: url};
+                })
+                .filter(Boolean);
+        }
+
         function tableCaption(table) {
             const caption = Array.from(table.children).find(
                 child => child.tagName.toLowerCase() === 'caption'
@@ -362,6 +398,14 @@ def extract_lesson(page):
             }
 
             const tag = element.tagName.toLowerCase();
+            if (
+                /^loading audio\\b/i.test(cleanText(element.innerText)) ||
+                /^audio progress$/i.test(
+                    element.getAttribute('aria-label') || ''
+                )
+            ) {
+                continue;
+            }
 
             if (hasOverlappingParent(element, tag)) continue;
 
@@ -483,6 +527,20 @@ def extract_lesson(page):
                             ordered: list.tagName.toLowerCase() === 'ol'
                         };
                     }
+                }
+            }
+
+            if (!['pre', 'table', 'img'].includes(tag)) {
+                const links = linksIn(element);
+                if (links.length) {
+                    if (
+                        !block.data ||
+                        typeof block.data !== 'object' ||
+                        Array.isArray(block.data)
+                    ) {
+                        block.data = {};
+                    }
+                    block.data.links = links;
                 }
             }
 

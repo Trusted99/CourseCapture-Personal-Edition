@@ -153,11 +153,23 @@ def _has_content(block):
     return bool(block["text"].strip())
 
 
+def _links_for_hash(block):
+    data = block.get("data")
+    links = data.get("links") if isinstance(data, dict) else None
+    if not isinstance(links, list):
+        return ()
+    return tuple(
+        (link.get("text") or "", link.get("url") or "")
+        for link in links
+        if isinstance(link, dict)
+    )
+
+
 def _deduplication_key(block):
     key = (block["type"], block["text"])
 
     if block["type"] == "heading":
-        return key + (block["level"],)
+        return key + (block["level"], _links_for_hash(block))
 
     if block["type"] == "table":
         rows = block.get("data")
@@ -185,7 +197,7 @@ def _deduplication_key(block):
             dimensions,
         )
 
-    return key
+    return key + (_links_for_hash(block),)
 
 
 def normalize_blocks(blocks):
@@ -217,9 +229,11 @@ def _hash_normalized_blocks(blocks):
         block_type = block["type"]
 
         if block_type == "heading":
-            structured_content.append(
-                ["heading", block["level"], block["text"]]
-            )
+            content = ["heading", block["level"], block["text"]]
+            links = _links_for_hash(block)
+            if links:
+                content.append(["links", links])
+            structured_content.append(content)
         elif block_type == "table":
             structured_content.append(
                 [
@@ -244,7 +258,11 @@ def _hash_normalized_blocks(blocks):
                 ]
             )
         else:
-            structured_content.append([block_type, block["text"]])
+            content = [block_type, block["text"]]
+            links = _links_for_hash(block)
+            if links:
+                content.append(["links", links])
+            structured_content.append(content)
 
     normalized_text = json.dumps(
         structured_content,

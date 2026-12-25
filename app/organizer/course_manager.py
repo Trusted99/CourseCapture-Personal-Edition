@@ -27,6 +27,21 @@ def _has_conflicting_structures(existing_blocks, incoming_blocks):
     for existing_block, incoming_block in zip(existing, incoming):
         block_type = existing_block["type"]
 
+        existing_data = existing_block.get("data")
+        incoming_data = incoming_block.get("data")
+        existing_links = (
+            existing_data.get("links")
+            if isinstance(existing_data, dict)
+            else None
+        )
+        incoming_links = (
+            incoming_data.get("links")
+            if isinstance(incoming_data, dict)
+            else None
+        )
+        if existing_links != incoming_links:
+            return True
+
         if block_type == "image":
             for field in ("source_url", "alt_text", "caption"):
                 existing_value = existing_block.get(field)
@@ -165,6 +180,25 @@ def _preserve_manifest_item_statuses(manifest, previous_manifest):
                 item["status"] = previous_item["status"]
 
 
+def _write_json_atomically(path, data, prefix):
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=prefix,
+            suffix=".tmp",
+            delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            json.dump(data, temporary_file, indent=4, ensure_ascii=False)
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path is not None and temporary_path.exists():
+            temporary_path.unlink()
+
+
 def save_course_manifest(manifest):
     """Persist the course outline beside the course's lesson directory."""
 
@@ -184,22 +218,91 @@ def save_course_manifest(manifest):
             raise ValueError(f"Existing course manifest is not an object: {manifest_path}")
         _preserve_manifest_item_statuses(output_manifest, previous_manifest)
 
-    temporary_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=course_directory,
-            prefix=".manifest-",
-            suffix=".tmp",
-            delete=False,
-        ) as temporary_file:
-            temporary_path = Path(temporary_file.name)
-            json.dump(output_manifest, temporary_file, indent=4, ensure_ascii=False)
-        os.replace(temporary_path, manifest_path)
-    finally:
-        if temporary_path is not None and temporary_path.exists():
-            temporary_path.unlink()
+    _write_json_atomically(manifest_path, output_manifest, ".manifest-")
+    return manifest_path
+
+
+def find_saved_lesson_by_url(course_name, lesson_url):
+    """Find an existing saved lesson by its canonical source URL."""
+
+    lesson_identity = _lesson_url_identity(lesson_url)
+    if lesson_identity is None:
+        raise ValueError("A valid lesson URL is required.")
+
+    lessons_directory = get_course_directory(course_name) / "lessons"
+    if not lessons_directory.is_dir():
+        return None
+
+    matches = []
+    for lesson_path in lessons_directory.glob("*.json"):
+        with lesson_path.open("r", encoding="utf-8") as lesson_file:
+            lesson = json.load(lesson_file)
+        if (
+            isinstance(lesson, dict)
+            and _lesson_url_identity(lesson.get("url")) == lesson_identity
+        ):
+            matches.append((lesson_path, lesson))
+
+    if not matches:
+        return None
+
+    lesson_path, lesson = max(
+        matches,
+        key=lambda match: match[0].stat().st_mtime,
+    )
+    return {"path": str(lesson_path), "lesson": lesson}
+
+
+def mark_course_manifest_reading_extracted(manifest_path, lesson_url):
+    """Mark one pending Reading as extracted without changing other entries."""
+
+    manifest_path = Path(manifest_path)
+    with manifest_path.open("r", encoding="utf-8") as manifest_file:
+        manifest = json.load(manifest_file)
+
+    if not isinstance(manifest, dict) or not isinstance(
+        manifest.get("modules"), list
+    ):
+        raise ValueError("Course manifest has an invalid modules list.")
+
+    lesson_identity = _lesson_url_identity(lesson_url)
+    if lesson_identity is None:
+        raise ValueError("A valid lesson URL is required.")
+
+    matching_items = []
+    for module in manifest["modules"]:
+        if not isinstance(module, dict) or not isinstance(
+            module.get("items"), list
+        ):
+            raise ValueError("Course manifest contains an invalid module.")
+        for item in module["items"]:
+            if not isinstance(item, dict):
+                raise ValueError("Course manifest contains an invalid item.")
+            if (
+                item.get("type") == "reading"
+                and _lesson_url_identity(item.get("url")) == lesson_identity
+            ):
+                matching_items.append(item)
+
+    if len(matching_items) != 1:
+        raise ValueError(
+            "Expected exactly one matching Reading item in the course manifest."
+        )
+
+    item = matching_items[0]
+    if item.get("status") == "extracted":
+        return manifest_path
+    if item.get("status") != "pending":
+        raise ValueError(
+            "Only a pending Reading lesson can be marked as extracted."
+        )
+
+    item["status"] = "extracted"
+    _write_json_atomically(
+        manifest_path,
+        manifest,
+        ".manifest-status-",
+    )
     return manifest_path
 
 

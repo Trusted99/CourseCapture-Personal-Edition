@@ -11,6 +11,7 @@ from app.exporter.document_processor import (
     DocumentProcessingError,
     LessonDocument,
     load_course,
+    load_course_from_manifest,
     load_lesson_file,
 )
 from app.exporter.pdf_exporter import (
@@ -417,7 +418,12 @@ def export_course(
 
     try:
         course_directory = _resolve_course_directory(course_identifier)
-        course = load_course(course_directory)
+        manifest_path = course_directory / "manifest.json"
+        course = (
+            load_course_from_manifest(course_directory)
+            if manifest_path.is_file()
+            else load_course(course_directory)
+        )
     except (DocumentProcessingError, OSError, TypeError, ValueError) as error:
         return _failure_result(
             "course",
@@ -430,13 +436,19 @@ def export_course(
 
     warnings = _format_warnings(course.warnings)
     if not course.lessons:
+        reason = (
+            "Course manifest contains no successfully extracted Reading "
+            "lessons to export."
+            if (course_directory / "manifest.json").is_file()
+            else "Course contains no valid lessons to export."
+        )
         return _failure_result(
             "course",
             course.title,
             None,
             requested_format,
             formats,
-            "Course contains no valid lessons to export.",
+            reason,
             warnings,
         )
 

@@ -1,9 +1,10 @@
 """Load saved lesson JSON into a shared, renderer-independent model."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional, Tuple
+from urllib.parse import urlsplit
 
 from app.extractor.lesson_schema import (
     calculate_content_hash,
@@ -67,11 +68,22 @@ class LessonDocument:
 
 
 @dataclass(frozen=True)
+class CourseModule:
+    title: str
+    order: int
+    lessons: Tuple[LessonDocument, ...]
+
+
+@dataclass(frozen=True)
 class CourseDocument:
     title: str
     course_directory: Path
     lessons: Tuple[LessonDocument, ...]
     warnings: Tuple[ProcessingWarning, ...] = ()
+    modules: Tuple[CourseModule, ...] = ()
+    course_url: Optional[str] = None
+    course_id: Optional[str] = None
+    discovered_at: Optional[str] = None
 
 
 def _validate_lesson_data(data, source_path):
@@ -405,4 +417,173 @@ def load_course(course_directory):
         course_directory=course_root,
         lessons=tuple(lessons),
         warnings=tuple(warnings),
+    )
+
+
+def _lesson_url_identity(url):
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        parsed = urlsplit(url.strip())
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
+    return (
+        parsed.scheme.lower(),
+        parsed.netloc.lower(),
+        parsed.path or "/",
+        parsed.query,
+    )
+
+
+def _manifest_order_key(value, fallback_index):
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value, fallback_index
+    return fallback_index, fallback_index
+
+
+def load_course_from_manifest(course_directory):
+    """Load only extracted Reading lessons in their manifest hierarchy."""
+
+    course_root = Path(course_directory).resolve()
+    manifest_path = course_root / "manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise DocumentProcessingError(
+            f"Unable to read course manifest {manifest_path}: {error}"
+        ) from error
+
+    if not isinstance(manifest, dict):
+        raise DocumentProcessingError("Course manifest must contain an object.")
+    raw_modules = manifest.get("modules")
+    if not isinstance(raw_modules, list):
+        raise DocumentProcessingError(
+            "Course manifest must contain a modules list."
+        )
+
+    course_title = manifest.get("course_title")
+    if not isinstance(course_title, str) or not course_title.strip():
+        raise DocumentProcessingError(
+            "Course manifest must include a course title."
+        )
+
+    saved_course = load_course(course_root)
+    lessons_by_url = {}
+    for lesson in saved_course.lessons:
+        identity = _lesson_url_identity(lesson.url)
+        if identity is not None:
+            lessons_by_url.setdefault(identity, []).append(lesson)
+
+    manifest_warnings = []
+    ordered_modules = sorted(
+        enumerate(raw_modules),
+        key=lambda entry: _manifest_order_key(
+            entry[1].get("module_order")
+            if isinstance(entry[1], dict)
+            else None,
+            entry[0],
+        ),
+    )
+    modules = []
+
+    for fallback_module_order, raw_module in ordered_modules:
+        if not isinstance(raw_module, dict):
+            raise DocumentProcessingError(
+                "Course manifest contains an invalid module."
+            )
+        raw_items = raw_module.get("items")
+        if not isinstance(raw_items, list):
+            raise DocumentProcessingError(
+                "Course manifest contains a module without an items list."
+            )
+        module_order = raw_module.get("module_order")
+        if not isinstance(module_order, int) or isinstance(module_order, bool):
+            module_order = fallback_module_order + 1
+        module_title = raw_module.get("module_title")
+        if not isinstance(module_title, str) or not module_title.strip():
+            module_title = f"Module {module_order}"
+
+        ordered_items = sorted(
+            enumerate(raw_items),
+            key=lambda entry: _manifest_order_key(
+                entry[1].get("item_order")
+                if isinstance(entry[1], dict)
+                else None,
+                entry[0],
+            ),
+        )
+        module_lessons = []
+        for _, item in ordered_items:
+            if not isinstance(item, dict):
+                raise DocumentProcessingError(
+                    "Course manifest contains an invalid lesson item."
+                )
+            if (
+                not isinstance(item.get("type"), str)
+                or item["type"].strip().lower() != "reading"
+                or not isinstance(item.get("status"), str)
+                or item["status"].strip().lower() != "extracted"
+            ):
+                continue
+
+            identity = _lesson_url_identity(item.get("url"))
+            title = item.get("title")
+            if not isinstance(title, str) or not title.strip():
+                title = "Untitled Reading"
+            matching_lessons = lessons_by_url.get(identity, [])
+            if not matching_lessons:
+                manifest_warnings.append(
+                    ProcessingWarning(
+                        source_path=manifest_path,
+                        message=(
+                            f"Extracted Reading '{title}' in '{module_title}' "
+                            "has no matching saved lesson JSON; it was omitted."
+                        ),
+                    )
+                )
+                continue
+
+            lesson = max(
+                matching_lessons,
+                key=lambda saved: saved.source_path.stat().st_mtime,
+            )
+            module_lessons.append(replace(lesson, title=title.strip()))
+
+        if module_lessons:
+            modules.append(
+                CourseModule(
+                    title=module_title.strip(),
+                    order=module_order,
+                    lessons=tuple(module_lessons),
+                )
+            )
+
+    lessons = tuple(
+        lesson
+        for module in modules
+        for lesson in module.lessons
+    )
+    selected_paths = {lesson.source_path for lesson in lessons}
+    warnings = [
+        warning
+        for warning in saved_course.warnings
+        if warning.source_path in selected_paths
+    ]
+    warnings.extend(manifest_warnings)
+
+    def optional_text(key):
+        value = manifest.get(key)
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
+    return CourseDocument(
+        title=course_title.strip(),
+        course_directory=course_root,
+        lessons=lessons,
+        warnings=tuple(warnings),
+        modules=tuple(modules),
+        course_url=optional_text("course_url"),
+        course_id=optional_text("course_id"),
+        discovered_at=optional_text("discovered_at"),
     )

@@ -127,6 +127,21 @@ def _add_lesson_metadata(document, lesson):
         paragraph.add_run(lesson.extracted_at)
 
 
+def _add_course_metadata(document, course):
+    metadata = (
+        ("Course ID", course.course_id),
+        ("Course URL", course.course_url),
+        ("Outline discovered", course.discovered_at),
+    )
+    for label_text, value in metadata:
+        if not value:
+            continue
+        paragraph = document.add_paragraph()
+        label = paragraph.add_run(f"{label_text}: ")
+        label.bold = True
+        paragraph.add_run(value)
+
+
 def _add_table(document, block):
     if block.caption:
         document.add_paragraph(block.caption, style="Caption")
@@ -284,22 +299,36 @@ def export_lesson_to_word(
 
 
 def export_course_to_word(course: CourseDocument, output_path) -> Path:
-    """Render all processed lessons in a course into one .docx file."""
+    """Render a course's processed lessons and optional module hierarchy."""
 
     output = _prepare_output_path(output_path)
     document = Document()
     _configure_document(document, course.title)
     document.add_paragraph(course.title, style="Title")
     document.add_paragraph("Course study notes", style="Subtitle")
+    _add_course_metadata(document, course)
 
-    for index, lesson in enumerate(course.lessons):
-        if index:
+    if course.modules:
+        if course.lessons:
             document.add_page_break()
+        for module_index, module in enumerate(course.modules):
+            if module_index:
+                document.add_page_break()
+            document.add_heading(module.title, level=1)
+            for lesson in module.lessons:
+                document.add_heading(lesson.title, level=2)
+                _add_lesson_metadata(document, lesson)
+                for block in lesson.blocks:
+                    _render_block(document, block, heading_offset=2)
+    else:
+        for index, lesson in enumerate(course.lessons):
+            if index:
+                document.add_page_break()
 
-        document.add_heading(lesson.title, level=1)
-        _add_lesson_metadata(document, lesson)
-        for block in lesson.blocks:
-            _render_block(document, block, heading_offset=1)
+            document.add_heading(lesson.title, level=1)
+            _add_lesson_metadata(document, lesson)
+            for block in lesson.blocks:
+                _render_block(document, block, heading_offset=1)
 
     document.core_properties.title = course.title
     document.core_properties.subject = "Course study notes"

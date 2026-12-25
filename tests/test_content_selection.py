@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from bs4 import BeautifulSoup
+from playwright.sync_api import sync_playwright
 
 from app.extractor.content import extract_lesson
 from app.extractor.lesson_schema import calculate_content_hash
@@ -232,6 +233,42 @@ class ContentSelectionTests(unittest.TestCase):
 
         self.assertIn("No reliable lesson content container", page.script)
         self.assertNotIn("fallbackRoot", page.script)
+
+    def test_browser_extraction_preserves_links_and_excludes_reading_controls(self):
+        html = """
+            <html><body>
+              <nav aria-label="Course navigation">Course outline</nav>
+              <div id="main-container">
+                <section class="rc-ReadingItem">
+                  <h1>README</h1>
+                  <h2>Loading audio...</h2>
+                  <p>Visit <a href="https://example.test/help">help</a>.</p>
+                  <h3 aria-label="Reading completed">Completed</h3>
+                  <button>Go to next item</button>
+                </section>
+              </div>
+            </body></html>
+        """
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.set_content(html)
+                lesson = extract_lesson(page)
+            finally:
+                browser.close()
+
+        self.assertEqual(lesson["title"], "README")
+        self.assertEqual(
+            [block["text"] for block in lesson["blocks"]],
+            ["README", "Visit help."],
+        )
+        paragraph = lesson["blocks"][1]
+        self.assertEqual(
+            paragraph["data"]["links"],
+            [{"text": "help", "url": "https://example.test/help"}],
+        )
 
     def test_main_is_used_when_no_article_exists(self):
         lesson = self.extract_url_html(

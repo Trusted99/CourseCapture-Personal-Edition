@@ -362,6 +362,22 @@ def _metadata_flowables(lesson, styles):
     return result
 
 
+def _course_metadata_flowables(course, styles):
+    result = []
+    for label, value in (
+        ("Course ID", course.course_id),
+        ("Course URL", course.course_url),
+        ("Outline discovered", course.discovered_at),
+    ):
+        if value:
+            result.append(
+                _paragraph(f"{label}: {value}", styles["StudyMetadata"])
+            )
+    if result:
+        result.append(Spacer(1, 5))
+    return result
+
+
 def _list_flowable(blocks, styles):
     items = [
         ListItem(
@@ -647,7 +663,7 @@ def export_lesson_to_pdf(
 
 
 def export_course_to_pdf(course: CourseDocument, output_path) -> Path:
-    """Render all processed lessons in deterministic course order to PDF."""
+    """Render a course's processed lessons and optional module hierarchy."""
 
     output = _prepare_output_path(output_path)
     styles = _make_styles()
@@ -655,20 +671,46 @@ def export_course_to_pdf(course: CourseDocument, output_path) -> Path:
         _paragraph(course.title, styles["CourseTitle"]),
         _paragraph("Course study notes", styles["Subtitle"]),
     ]
-    for index, lesson in enumerate(course.lessons):
-        if index:
+    story.extend(_course_metadata_flowables(course, styles))
+
+    if course.modules:
+        if course.lessons:
             story.append(PageBreak())
-        story.append(_paragraph(lesson.title, styles["StudyHeading1"]))
-        story.extend(_metadata_flowables(lesson, styles))
-        story.extend(
-            _render_blocks(
-                lesson.blocks,
-                styles,
-                A4[0] - 40 * mm,
-                A4[1] - 43 * mm,
-                heading_offset=1,
+        for module_index, module in enumerate(course.modules):
+            if module_index:
+                story.append(PageBreak())
+            story.append(
+                _paragraph(module.title, styles["StudyHeading1"])
             )
-        )
+            for lesson in module.lessons:
+                story.append(
+                    _paragraph(lesson.title, styles["StudyHeading2"])
+                )
+                story.extend(_metadata_flowables(lesson, styles))
+                story.extend(
+                    _render_blocks(
+                        lesson.blocks,
+                        styles,
+                        A4[0] - 40 * mm,
+                        A4[1] - 43 * mm,
+                        heading_offset=2,
+                    )
+                )
+    else:
+        for index, lesson in enumerate(course.lessons):
+            if index:
+                story.append(PageBreak())
+            story.append(_paragraph(lesson.title, styles["StudyHeading1"]))
+            story.extend(_metadata_flowables(lesson, styles))
+            story.extend(
+                _render_blocks(
+                    lesson.blocks,
+                    styles,
+                    A4[0] - 40 * mm,
+                    A4[1] - 43 * mm,
+                    heading_offset=1,
+                )
+            )
     return _build_document(
         output,
         course.title,
