@@ -6,6 +6,7 @@ from app.extractor.url_extractor import (
     extract_from_url,
     validate_url
 )
+from app.extractor.course_discovery import course_url_from_entry_url
 from app.extractor.image_assets import fetch_public_image
 from app.organizer.course_manager import save_lesson
 
@@ -38,10 +39,34 @@ def start_url_extraction():
         console.print("[red]Invalid webpage URL.[/red]")
         return
 
+    course_url = course_url_from_entry_url(url)
+    if course_url:
+        console.print(
+            "Coursera course page detected; routing to Reading-First course discovery.",
+            style="cyan",
+            markup=False,
+        )
+        from app.cli.commands import start_reading_first_discovery
+
+        start_reading_first_discovery(course_url)
+        return
+
     console.print("\n[cyan]Retrieving webpage...[/cyan]")
 
     try:
         lesson = extract_from_url(url)
+        redirected_course_url = course_url_from_entry_url(lesson.get("url"))
+        if redirected_course_url:
+            console.print(
+                "This URL redirected to a Coursera course page; routing to "
+                "Reading-First course discovery.",
+                style="cyan",
+                markup=False,
+            )
+            from app.cli.commands import start_reading_first_discovery
+
+            start_reading_first_discovery(redirected_course_url)
+            return
 
         console.print(
             Panel(

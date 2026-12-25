@@ -1,6 +1,8 @@
 
 import json
+import os
 import re
+import tempfile
 from urllib.parse import urlsplit, urlunsplit
 
 from pathlib import Path
@@ -117,6 +119,88 @@ def get_course_directory(course_name):
     )
 
     return course_directory
+
+
+def _course_manifest_item_identity(item):
+    if not isinstance(item, dict):
+        return None
+    identity = _lesson_url_identity(item.get("url"))
+    if identity is None:
+        return None
+    parsed = urlsplit(identity)
+    return parsed.netloc, parsed.path.rstrip("/").lower(), parsed.query
+
+
+def _preserve_manifest_item_statuses(manifest, previous_manifest):
+    previous_modules = previous_manifest.get("modules")
+    if not isinstance(previous_modules, list):
+        raise ValueError("Existing course manifest has an invalid modules list.")
+    previous_items = {}
+    for module in previous_modules:
+        if not isinstance(module, dict):
+            raise ValueError("Existing course manifest contains an invalid module.")
+        items = module.get("items")
+        if not isinstance(items, list):
+            raise ValueError("Existing course manifest contains an invalid items list.")
+        for item in items:
+            if not isinstance(item, dict):
+                raise ValueError("Existing course manifest contains an invalid item.")
+            identity = _course_manifest_item_identity(item)
+            if identity:
+                previous_items[(identity, item.get("type"))] = item
+
+    for module in manifest.get("modules", []):
+        if not isinstance(module, dict):
+            raise ValueError("Course manifest contains an invalid module.")
+        items = module.get("items")
+        if not isinstance(items, list):
+            raise ValueError("Course manifest contains an invalid items list.")
+        for item in items:
+            if not isinstance(item, dict):
+                raise ValueError("Course manifest contains an invalid item.")
+            previous_item = previous_items.get(
+                (_course_manifest_item_identity(item), item.get("type"))
+            )
+            if previous_item and isinstance(previous_item.get("status"), str):
+                item["status"] = previous_item["status"]
+
+
+def save_course_manifest(manifest):
+    """Persist the course outline beside the course's lesson directory."""
+
+    if not isinstance(manifest, dict):
+        raise TypeError("Course manifest must be a dictionary.")
+    course_title = manifest.get("course_title")
+    if not isinstance(course_title, str) or not course_title.strip():
+        raise ValueError("Course manifest must include a course title.")
+
+    course_directory = get_course_directory(course_title)
+    manifest_path = course_directory / "manifest.json"
+    output_manifest = json.loads(json.dumps(manifest, ensure_ascii=False))
+    if manifest_path.exists():
+        with manifest_path.open("r", encoding="utf-8") as manifest_file:
+            previous_manifest = json.load(manifest_file)
+        if not isinstance(previous_manifest, dict):
+            raise ValueError(f"Existing course manifest is not an object: {manifest_path}")
+        _preserve_manifest_item_statuses(output_manifest, previous_manifest)
+
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=course_directory,
+            prefix=".manifest-",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            json.dump(output_manifest, temporary_file, indent=4, ensure_ascii=False)
+        os.replace(temporary_path, manifest_path)
+    finally:
+        if temporary_path is not None and temporary_path.exists():
+            temporary_path.unlink()
+    return manifest_path
 
 
 def save_lesson(course_name, lesson, image_fetcher=None):

@@ -13,6 +13,8 @@ def extract_lesson(page):
     raw_content = page.evaluate("""
     () => {
 
+        const courseraReadingRootSelector =
+            '#main-container .rc-ReadingItem';
         const contentRootSelectors = [
             'article',
             'main',
@@ -32,13 +34,25 @@ def extract_lesson(page):
 
         const excludedTags = new Set([
             'script', 'style', 'noscript', 'nav', 'footer',
-            'aside', 'form', 'button', 'iframe'
+            'aside', 'form', 'button', 'iframe',
+            'input', 'select', 'textarea'
         ]);
         const excludedRoles = new Set([
-            'navigation', 'banner', 'contentinfo', 'complementary'
+            'navigation', 'banner', 'contentinfo', 'complementary',
+            'menu', 'menubar', 'menuitem', 'toolbar', 'tablist',
+            'progressbar', 'status'
         ]);
-        const noiseMarker = /advert|cookie|consent|recommend|related|sidebar|promo|onetrust|sponsored|(?:^|[-_])ads?(?:[-_]|$)/i;
-        const fallbackRoot = document.body || document.documentElement;
+        const noiseMarker = /advert|cookie|consent|recommend|related|sidebar|promo|onetrust|sponsored|progress|completion|feedback|(?:^|[-_])(?:menu|toolbar|control|course[-_]outline|lesson[-_]navigation)(?:[-_]|$)|(?:^|[-_])ads?(?:[-_]|$)/i;
+
+        function isVisible(element) {
+            const style = window.getComputedStyle(element);
+
+            return (
+                style.display !== 'none' &&
+                style.visibility !== 'hidden' &&
+                element.getClientRects().length > 0
+            );
+        }
 
         function hasNoiseMarker(element) {
             const values = [
@@ -52,7 +66,7 @@ def extract_lesson(page):
             return values.some(value => noiseMarker.test(value));
         }
 
-        function isExcluded(element, root, bodyFallback) {
+        function isExcluded(element, root) {
             let current = element;
 
             while (current) {
@@ -61,7 +75,6 @@ def extract_lesson(page):
 
                 if (
                     excludedTags.has(tag) ||
-                    (bodyFallback && tag === 'header') ||
                     excludedRoles.has(role) ||
                     hasNoiseMarker(current)
                 ) {
@@ -75,19 +88,108 @@ def extract_lesson(page):
             return false;
         }
 
-        let root = fallbackRoot;
-        let bodyFallback = true;
+        function hasVisibleContent(candidate) {
+            const content = candidate.querySelectorAll(
+                'p, li, blockquote, pre, table, img'
+            );
 
-        for (const selector of contentRootSelectors) {
-            for (const candidate of document.querySelectorAll(selector)) {
-                if (!isExcluded(candidate, fallbackRoot, true)) {
-                    root = candidate;
-                    bodyFallback = false;
-                    break;
+            return Array.from(content).some(
+                element => isVisible(element) &&
+                    !isExcluded(element, candidate)
+            );
+        }
+
+        function hasVisibleLessonContent(candidate) {
+            const headings = candidate.querySelectorAll(
+                'h1, h2, h3, h4, h5, h6'
+            );
+
+            return (
+                Array.from(headings).some(
+                    element => isVisible(element) &&
+                        !isExcluded(element, candidate)
+                ) &&
+                hasVisibleContent(candidate)
+            );
+        }
+
+        let root = null;
+        const verifiedCourseraRoot = document.querySelector(
+            courseraReadingRootSelector
+        );
+        if (
+            verifiedCourseraRoot &&
+            isVisible(verifiedCourseraRoot) &&
+            !isExcluded(verifiedCourseraRoot, document.body) &&
+            hasVisibleLessonContent(verifiedCourseraRoot) &&
+            Array.from(
+                verifiedCourseraRoot.querySelectorAll('h1')
+            ).some(
+                heading => isVisible(heading) &&
+                    !isExcluded(heading, verifiedCourseraRoot)
+            )
+        ) {
+            root = verifiedCourseraRoot;
+        }
+
+        if (!root) {
+            const courseMainContainer = document.querySelector(
+                '#main-container'
+            );
+            const lessonHeadings = courseMainContainer
+                ? Array.from(courseMainContainer.querySelectorAll('h1'))
+                    .filter(
+                        heading => isVisible(heading) &&
+                            !isExcluded(heading, courseMainContainer)
+                    )
+                : [];
+
+            if (lessonHeadings.length === 1) {
+                let candidate = lessonHeadings[0].parentElement;
+                while (
+                    candidate &&
+                    candidate !== courseMainContainer
+                ) {
+                    if (
+                        isVisible(candidate) &&
+                        !isExcluded(candidate, document.body) &&
+                        hasVisibleContent(candidate)
+                    ) {
+                        root = candidate;
+                        break;
+                    }
+                    candidate = candidate.parentElement;
                 }
             }
+        }
 
-            if (!bodyFallback) break;
+        if (!root) {
+            for (const selector of contentRootSelectors) {
+                for (const candidate of document.querySelectorAll(selector)) {
+                    if (
+                        !isVisible(candidate) ||
+                        isExcluded(candidate, document.body) ||
+                        !hasVisibleContent(candidate)
+                    ) {
+                        continue;
+                    }
+
+                    root = candidate;
+                    break;
+                }
+
+                if (root) break;
+            }
+        }
+
+        if (!root) {
+            return {
+                error: (
+                    'No reliable lesson content container was found. ' +
+                    'Open a lesson with a visible article, main, or ' +
+                    'verified Coursera Reading container and retry.'
+                )
+            };
         }
 
         const selectors = [
@@ -96,21 +198,9 @@ def extract_lesson(page):
             'pre', 'table', 'img'
         ];
 
-        const elements = root.querySelectorAll(
-            selectors.join(',')
-        );
+        const elements = root.querySelectorAll(selectors.join(','));
 
         const blocks = [];
-
-        function isVisible(element) {
-            const style = window.getComputedStyle(element);
-
-            return (
-                style.display !== 'none' &&
-                style.visibility !== 'hidden' &&
-                element.getClientRects().length > 0
-            );
-        }
 
         function cleanText(text) {
             return text
@@ -153,7 +243,10 @@ def extract_lesson(page):
             const clone = element.cloneNode(true);
 
             clone.querySelectorAll(
-                'ul, ol, pre, table, blockquote'
+                'ul, ol, pre, table, blockquote, button, input, select, ' +
+                'textarea, [role="button"], [role="menu"], ' +
+                '[role="menuitem"], [role="toolbar"], ' +
+                '[role="progressbar"], [role="status"]'
             ).forEach(nested => nested.remove());
 
             return cleanText(clone.innerText);
@@ -263,7 +356,7 @@ def extract_lesson(page):
 
             if (
                 !isVisible(element) ||
-                isExcluded(element, root, bodyFallback)
+                isExcluded(element, root)
             ) {
                 continue;
             }
@@ -384,6 +477,12 @@ def extract_lesson(page):
 
                 if (tag === 'li') {
                     block.type = 'list_item';
+                    const list = element.closest('ol, ul');
+                    if (list && root.contains(list)) {
+                        block.data = {
+                            ordered: list.tagName.toLowerCase() === 'ol'
+                        };
+                    }
                 }
             }
 
@@ -393,7 +492,12 @@ def extract_lesson(page):
         }
 
         return {
-            title: document.title,
+            title: (
+                Array.from(root.querySelectorAll('h1')).find(
+                    heading => isVisible(heading) &&
+                        !isExcluded(heading, root)
+                )?.innerText.trim() || document.title
+            ),
             url: window.location.href,
             blocks: blocks
         };
@@ -403,10 +507,13 @@ def extract_lesson(page):
     if not raw_content:
         raise ValueError("No content could be extracted.")
 
+    if raw_content.get("error"):
+        raise ValueError(raw_content["error"])
+
     blocks = raw_content.get("blocks", [])
 
     lesson = build_lesson(
-        title=raw_content.get("title", "Untitled Lesson"),
+        title=raw_content.get("title") or "Untitled Lesson",
         url=raw_content.get("url", page.url),
         blocks=blocks,
         source_type="edge_browser",

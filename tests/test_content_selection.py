@@ -1,24 +1,74 @@
 import unittest
 from unittest.mock import patch
 
+from bs4 import BeautifulSoup
+
 from app.extractor.content import extract_lesson
 from app.extractor.lesson_schema import calculate_content_hash
 from app.extractor.url_extractor import extract_from_url
 
 
 LESSON_URL = "https://example.test/course/lesson"
+COURSERA_READING_HTML = """
+<html>
+  <body>
+    <aside id="course-outline">
+      <h3>Module 1</h3>
+      <a aria-label="Reading, Previous lesson">Previous lesson</a>
+    </aside>
+    <div role="progressbar" aria-label="Today's goal">0 of 3 items</div>
+    <div role="menu"><button>Course menu</button></div>
+    <div id="main-container">
+      <section class="rc-ReadingItem">
+        <h1>Getting Basic Information Reference</h1>
+        <h2>whoami</h2>
+        <p>The command displays the current username.</p>
+        <ol><li>First ordered step.</li></ol>
+        <ul><li>Unordered point.</li></ul>
+        <blockquote>A quoted note.</blockquote>
+        <table>
+          <caption>Command options</caption>
+          <thead><tr><th>Option</th><th>Description</th></tr></thead>
+          <tbody><tr><td>-a</td><td>Show all entries.</td></tr></tbody>
+        </table>
+        <figure>
+          <img src="https://example.test/diagram.png" alt="System diagram">
+          <figcaption>System overview</figcaption>
+        </figure>
+        <pre><code class="language-python">if ready:
+    print("go")
+</code></pre>
+        <button>Like</button>
+        <div role="toolbar">Feedback controls</div>
+      </section>
+      <div role="status">Completed</div>
+    </div>
+  </body>
+</html>
+"""
 
 
 class FakePage:
-    url = LESSON_URL
-
-    def __init__(self, blocks):
+    def __init__(self, blocks=None, title="Lesson", evaluation_result=None):
         self.blocks = blocks
+        self.title = title
+        self.evaluation_result = evaluation_result
+        self.url = LESSON_URL
 
     def evaluate(self, script):
         self.script = script
+        if self.evaluation_result is not None:
+            return self.evaluation_result
+        title = next(
+            (
+                block["text"]
+                for block in self.blocks
+                if block["type"] == "h1"
+            ),
+            self.title,
+        )
         return {
-            "title": "Lesson",
+            "title": title,
             "url": self.url,
             "blocks": self.blocks,
         }
@@ -51,6 +101,137 @@ class ContentSelectionTests(unittest.TestCase):
             ["Article lesson", "Keep this educational text."],
         )
         self.assertEqual(lesson["source_type"], "direct_url")
+
+    def test_verified_coursera_root_excludes_outline_progress_and_controls(self):
+        soup = BeautifulSoup(COURSERA_READING_HTML, "html.parser")
+        root = soup.select_one("#main-container .rc-ReadingItem")
+
+        self.assertIsNotNone(root)
+        self.assertEqual(
+            root.find("h1").get_text(strip=True),
+            "Getting Basic Information Reference",
+        )
+        root_text = root.get_text(" ", strip=True)
+        for unrelated in (
+            "Module 1",
+            "Previous lesson",
+            "Today's goal",
+            "Course menu",
+            "Completed",
+        ):
+            self.assertNotIn(unrelated, root_text)
+
+        code = 'if ready:\n    print("go")\n'
+        blocks = [
+            {"type": "h1", "text": "Getting Basic Information Reference"},
+            {"type": "h2", "text": "whoami"},
+            {"type": "p", "text": "The command displays the current username."},
+            {
+                "type": "li",
+                "text": "First ordered step.",
+                "data": {"ordered": True},
+            },
+            {
+                "type": "li",
+                "text": "Unordered point.",
+                "data": {"ordered": False},
+            },
+            {"type": "blockquote", "text": "A quoted note."},
+            {
+                "type": "table",
+                "text": "Option | Description\n-a | Show all entries.",
+                "data": [["Option", "Description"], ["-a", "Show all entries."]],
+                "header_cells": [[True, True], [False, False]],
+                "caption": "Command options",
+            },
+            {
+                "type": "image",
+                "text": "System overview",
+                "data": {"src": "https://example.test/diagram.png"},
+                "source_url": "https://example.test/diagram.png",
+                "alt_text": "System diagram",
+                "caption": "System overview",
+            },
+            {
+                "type": "pre",
+                "text": code,
+                "data": None,
+                "language": "python",
+            },
+        ]
+        page = FakePage(
+            blocks,
+            title="Getting Basic Information Reference | Coursera",
+        )
+        lesson = extract_lesson(page)
+
+        self.assertEqual(lesson["title"], "Getting Basic Information Reference")
+        self.assertEqual(lesson["url"], LESSON_URL)
+        self.assertEqual(lesson["source_type"], "edge_browser")
+        self.assertTrue(lesson["extracted_at"])
+        self.assertEqual(
+            [
+                (block["type"], block.get("level"))
+                for block in lesson["blocks"][:2]
+            ],
+            [("heading", 1), ("heading", 2)],
+        )
+        self.assertEqual(
+            lesson["blocks"][2]["text"],
+            "The command displays the current username.",
+        )
+        self.assertEqual(lesson["blocks"][3]["data"], {"ordered": True})
+        self.assertEqual(lesson["blocks"][4]["data"], {"ordered": False})
+        self.assertEqual(lesson["blocks"][5]["type"], "blockquote")
+        table = next(
+            block for block in lesson["blocks"]
+            if block["type"] == "table"
+        )
+        self.assertEqual(table["header_cells"], [[True, True], [False, False]])
+        self.assertEqual(table["caption"], "Command options")
+        image = next(
+            block for block in lesson["blocks"]
+            if block["type"] == "image"
+        )
+        self.assertEqual(image["alt_text"], "System diagram")
+        self.assertEqual(image["caption"], "System overview")
+        code_block = next(
+            block for block in lesson["blocks"]
+            if block["type"] == "code"
+        )
+        self.assertEqual(code_block["text"], code)
+        self.assertEqual(code_block["language"], "python")
+        self.assertIn("#main-container .rc-ReadingItem", page.script)
+        self.assertLess(
+            page.script.index("#main-container .rc-ReadingItem"),
+            page.script.index("'article'"),
+        )
+        self.assertNotIn("document.body || document.documentElement", page.script)
+        self.assertIn("'progressbar'", page.script)
+        self.assertIn("'menu'", page.script)
+        self.assertIn("feedback", page.script)
+        self.assertIn("const lessonHeadings = courseMainContainer", page.script)
+        self.assertIn("?.innerText.trim() || document.title", page.script)
+
+    def test_browser_extraction_errors_when_no_reliable_root_exists(self):
+        page = FakePage(
+            evaluation_result={
+                "error": (
+                    "No reliable lesson content container was found. "
+                    "Open a lesson with a visible article, main, or verified "
+                    "Coursera Reading container and retry."
+                )
+            }
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "No reliable lesson content container",
+        ):
+            extract_lesson(page)
+
+        self.assertIn("No reliable lesson content container", page.script)
+        self.assertNotIn("fallbackRoot", page.script)
 
     def test_main_is_used_when_no_article_exists(self):
         lesson = self.extract_url_html(

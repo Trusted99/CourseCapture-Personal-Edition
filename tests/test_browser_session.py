@@ -243,6 +243,92 @@ class BrowserSessionTests(unittest.TestCase):
         ):
             self.assertIsNone(session.start_browser_session())
 
+    def test_course_discovery_reuses_the_existing_edge_connection_helper(self):
+        playwright = mock.Mock()
+        browser = mock.Mock()
+        context = mock.Mock()
+        page = mock.Mock()
+        browser.contexts = [context]
+        context.pages = [page]
+        playwright_context = mock.MagicMock()
+        playwright_context.__enter__.return_value = playwright
+        expected_manifest = {"course_title": "Course"}
+
+        with (
+            mock.patch.object(
+                session,
+                "_ensure_edge_cdp",
+                return_value="http://127.0.0.1:9222",
+            ),
+            mock.patch.object(
+                session,
+                "sync_playwright",
+                return_value=playwright_context,
+            ),
+            mock.patch.object(session, "connect_to_edge", return_value=browser) as connect,
+            mock.patch.object(
+                session,
+                "discover_course_outline",
+                return_value=expected_manifest,
+            ) as discover,
+        ):
+            result = session.discover_course_with_edge(
+                "https://www.coursera.org/learn/course-id"
+            )
+
+        self.assertEqual(result, expected_manifest)
+        connect.assert_called_once_with(playwright, "http://127.0.0.1:9222")
+        discover.assert_called_once_with(page, "https://www.coursera.org/learn/course-id")
+
+    def test_invalid_course_url_does_not_start_or_connect_edge(self):
+        with mock.patch.object(session, "_ensure_edge_cdp") as ensure_edge:
+            with self.assertRaises(session.CourseDiscoveryError):
+                session.discover_course_with_edge("https://example.org/learn/course")
+
+        ensure_edge.assert_not_called()
+
+    def test_course_overview_in_guided_browser_routes_to_discovery(self):
+        page = mock.Mock()
+        page.title.return_value = "Course page"
+        page.url = "https://www.coursera.org"
+        context = mock.Mock()
+        context.pages = [page]
+        browser = mock.Mock()
+        browser.contexts = [context]
+        playwright = mock.Mock()
+        playwright_context = mock.MagicMock()
+        playwright_context.__enter__.return_value = playwright
+        course_url = "https://www.coursera.org/learn/course-id"
+
+        with (
+            mock.patch.object(
+                session,
+                "_ensure_edge_cdp",
+                return_value="http://127.0.0.1:9222",
+            ),
+            mock.patch.object(
+                session,
+                "sync_playwright",
+                return_value=playwright_context,
+            ),
+            mock.patch.object(session, "connect_to_edge", return_value=browser),
+            mock.patch.object(
+                session.console,
+                "input",
+                side_effect=["Course", "2", course_url, "4"],
+            ),
+            mock.patch.object(session.console, "print"),
+            mock.patch(
+                "app.cli.commands.start_reading_first_discovery"
+            ) as discover,
+            mock.patch.object(session, "extract_lesson") as extract,
+        ):
+            session.start_browser_session()
+
+        discover.assert_called_once_with(course_url, page=page)
+        extract.assert_not_called()
+        page.goto.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

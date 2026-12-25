@@ -4,6 +4,12 @@ import subprocess
 import sys
 import time
 from app.extractor.content import extract_lesson
+from app.extractor.course_discovery import (
+    CourseDiscoveryError,
+    course_url_from_entry_url,
+    discover_course_outline,
+    validate_course_url,
+)
 from app.extractor.image_assets import fetch_authenticated_image
 from app.organizer.course_manager import save_lesson
 from urllib.parse import urlparse
@@ -12,6 +18,7 @@ from urllib.request import urlopen
 
 from playwright.sync_api import (
     sync_playwright,
+    Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError
 )
 
@@ -229,6 +236,52 @@ def validate_url(url: str) -> bool:
         return False
 
 
+def connect_to_edge(playwright, endpoint_url):
+    """Connect Playwright to the existing Edge CDP endpoint."""
+
+    if not endpoint_url:
+        return None
+    return playwright.chromium.connect_over_cdp(
+        endpoint_url,
+        timeout=10000,
+    )
+
+
+def discover_course_with_edge(course_url):
+    """Use the existing authenticated Edge session to inspect a course outline."""
+
+    if not validate_course_url(course_url):
+        raise CourseDiscoveryError(
+            "Enter a secure Coursera course URL ending in /learn/<course-slug>."
+        )
+    endpoint_url = _ensure_edge_cdp()
+    if not endpoint_url:
+        return None
+
+    try:
+        with sync_playwright() as playwright:
+            browser = connect_to_edge(playwright, endpoint_url)
+            if browser is None:
+                raise CourseDiscoveryError(
+                    "Could not connect to the existing Edge debugging session."
+                )
+            if not browser.contexts:
+                raise CourseDiscoveryError(
+                    "No active Edge browser context was found. Open Coursera in Edge "
+                    "and retry."
+                )
+            context = browser.contexts[0]
+            pages = context.pages
+            page = pages[-1] if pages else context.new_page()
+            return discover_course_outline(page, course_url)
+    except CourseDiscoveryError:
+        raise
+    except PlaywrightError as error:
+        raise CourseDiscoveryError(
+            f"Could not use the authenticated Edge session: {error}"
+        ) from error
+
+
 def start_browser_session():
     """Connect to an authenticated Microsoft Edge session over CDP."""
 
@@ -247,10 +300,7 @@ def start_browser_session():
     with sync_playwright() as playwright:
 
         try:
-            browser = playwright.chromium.connect_over_cdp(
-                endpoint_url,
-                timeout=10000
-            )
+            browser = connect_to_edge(playwright, endpoint_url)
 
             console.print(
                 "[green]Connected to Microsoft Edge successfully![/green]"
@@ -329,6 +379,19 @@ def start_browser_session():
                         )
                         continue
 
+                    course_entry_url = course_url_from_entry_url(lesson_url)
+                    if course_entry_url:
+                        console.print(
+                            "Coursera course page detected; routing to "
+                            "Reading-First course discovery.",
+                            style="cyan",
+                            markup=False,
+                        )
+                        from app.cli.commands import start_reading_first_discovery
+
+                        start_reading_first_discovery(course_entry_url, page=page)
+                        continue
+
                     try:
 
                         response = page.goto(
@@ -341,6 +404,22 @@ def start_browser_session():
                             console.print(
                                 f"[yellow]HTTP status: {response.status}[/yellow]"
                             )
+
+                        redirected_course_url = course_url_from_entry_url(page.url)
+                        if redirected_course_url:
+                            console.print(
+                                "This URL redirected to a Coursera course page; "
+                                "routing to Reading-First course discovery.",
+                                style="cyan",
+                                markup=False,
+                            )
+                            from app.cli.commands import start_reading_first_discovery
+
+                            start_reading_first_discovery(
+                                redirected_course_url,
+                                page=page,
+                            )
+                            continue
 
                         console.print(
                             Panel(

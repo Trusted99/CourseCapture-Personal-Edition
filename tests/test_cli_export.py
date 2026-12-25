@@ -111,6 +111,13 @@ class CliExportTests(unittest.TestCase):
         self.assertIn("No courses with saved lessons", output)
         self.assertIn("Main Menu", output)
 
+    def test_new_course_menu_dispatches_reading_first_discovery(self):
+        with patch.object(commands, "start_reading_first_discovery") as discovery:
+            output = self.run_app(["1", "3", "5"])
+
+        discovery.assert_called_once_with()
+        self.assertIn("Reading-First Course Discovery", output)
+
     def test_individual_lesson_export_supports_each_format_and_skips_malformed(self):
         lesson_path = self.write_lesson()
         (self.lessons_directory / "broken.json").write_text(

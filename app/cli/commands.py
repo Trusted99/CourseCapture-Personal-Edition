@@ -1,13 +1,25 @@
+from collections import Counter
 from pathlib import Path
 
-from app.browser.session import start_browser_session
+from app.browser.session import (
+    discover_course_with_edge,
+    start_browser_session,
+)
 from app.exporter.document_processor import load_course
 from app.exporter.export_manager import export_course, export_lesson
 from app.core.config import get_project_path
+from app.extractor.course_discovery import (
+    CourseDiscoveryError,
+    course_url_from_entry_url,
+    discover_course_outline,
+    validate_course_url,
+)
+from app.organizer.course_manager import save_course_manifest
 from app.extractor.url_session import start_url_extraction
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from app.core.config import load_config
 
@@ -54,9 +66,104 @@ def display_extraction_menu():
 
     table.add_row("1", "Direct URL Extraction")
     table.add_row("2", "Authenticated Edge Browser Extraction")
-    table.add_row("3", "Return to Main Menu")
+    table.add_row("3", "Reading-First Course Discovery")
+    table.add_row("4", "Return to Main Menu")
 
     console.print(table)
+
+
+def _display_course_discovery(manifest, manifest_path):
+    counts = Counter(
+        item.get("type", "unknown")
+        for module in manifest["modules"]
+        for item in module["items"]
+    )
+    items = sum(counts.values())
+    readings = counts.get("reading", 0)
+    summary = [
+        f"Course: {manifest['course_title']}",
+        f"Modules discovered: {len(manifest['modules'])}",
+        f"Total learning items: {items}",
+        f"Reading lessons: {readings}",
+        f"Video lessons: {counts.get('video', 0)}",
+        f"Assignments: {counts.get('assignment', 0)}",
+        f"Quizzes: {counts.get('quiz', 0)}",
+        f"Practice exercises: {counts.get('practice_exercise', 0)}",
+        "Other / unknown: "
+        f"{counts.get('other', 0) + counts.get('unknown', 0)}",
+        "Reading extraction: " + ("Ready" if readings else "No Reading lessons found"),
+        "Course manifest saved successfully:",
+        str(manifest_path),
+    ]
+    console.print(
+        Panel(
+            Text("\n".join(summary)),
+            title="COURSE DISCOVERY COMPLETE",
+            border_style="green",
+        )
+    )
+
+    structure = Table(title="Discovered Course Structure", border_style="cyan")
+    structure.add_column("Order", style="bold cyan")
+    structure.add_column("Module / Learning item", style="white")
+    structure.add_column("Type", style="yellow")
+    structure.add_column("Completion", style="dim")
+    structure.add_column("Discovery status", style="dim")
+    for module in manifest["modules"]:
+        if not module["items"]:
+            structure.add_row(
+                str(module["module_order"]),
+                Text(module["module_title"]),
+                "—",
+                "—",
+                "No visible items",
+            )
+            continue
+        for item in module["items"]:
+            structure.add_row(
+                f"{module['module_order']}.{item['item_order']}",
+                Text(f"{module['module_title']} — {item['title']}"),
+                item["type"],
+                item["completion_status"],
+                item["status"],
+            )
+    console.print(structure)
+    for warning in manifest.get("warnings", []):
+        console.print(f"Warning: {warning}", markup=False, style="yellow")
+
+
+def start_reading_first_discovery(course_url=None, page=None):
+    if course_url is None:
+        course_url = console.input(
+            "\n[bold cyan]Enter a Coursera course URL:[/bold cyan] "
+        ).strip()
+    course_url = course_url_from_entry_url(course_url) or course_url
+    if not validate_course_url(course_url):
+        console.print(
+            "Invalid course URL. Use a secure Coursera course URL such as "
+            "https://www.coursera.org/learn/course-name.",
+            style="red",
+            markup=False,
+        )
+        return
+
+    console.print("[cyan]Discovering the accessible course outline in Edge...[/cyan]")
+    try:
+        manifest = (
+            discover_course_outline(page, course_url)
+            if page is not None
+            else discover_course_with_edge(course_url)
+        )
+        if manifest is None:
+            return
+        manifest_path = save_course_manifest(manifest)
+        _display_course_discovery(manifest, manifest_path)
+    except (CourseDiscoveryError, OSError, ValueError) as error:
+        console.print(
+            f"Course discovery failed: {error}",
+            style="red",
+            markup=False,
+        )
 
 
 def show_settings():
@@ -315,7 +422,10 @@ def run_application():
             elif extraction_choice == "2":
                 start_browser_session()
 
-            elif extraction_choice != "3":
+            elif extraction_choice == "3":
+                start_reading_first_discovery()
+
+            elif extraction_choice != "4":
                 console.print(
                     "[bold red]Invalid option. Try again.[/bold red]"
                 )
