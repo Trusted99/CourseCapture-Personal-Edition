@@ -9,6 +9,7 @@ from rich.console import Console
 
 from app.cli import commands
 from app.exporter.export_manager import ExportResult
+from app.workflow.course_workflow import CourseWorkflowResult
 
 try:
     from pypdf import PdfReader
@@ -95,10 +96,18 @@ class CliExportTests(unittest.TestCase):
             target="course",
         )
 
-        with patch.object(commands, "export_course", return_value=result) as export:
+        with (
+            patch.object(commands, "export_course", return_value=result) as export,
+            patch.object(commands, "run_course_workflow") as workflow,
+            patch.object(commands, "extract_pending_readings_with_edge") as extract,
+            patch.object(commands, "discover_and_save_course_manifest") as discover,
+        ):
             output = self.run_app(["3", "1", "2", "1", "5"])
 
         export.assert_called_once_with(self.course_directory, format="word")
+        workflow.assert_not_called()
+        extract.assert_not_called()
+        discover.assert_not_called()
         self.assertIn("Available Courses", output)
         self.assertIn("Physics Basics", output)
         self.assertIn("Export report", output)
@@ -127,6 +136,70 @@ class CliExportTests(unittest.TestCase):
 
         extract_readings.assert_called_once_with()
         self.assertIn("Bulk Reading Extraction", output)
+
+    def test_main_menu_dispatches_new_and_resume_course_workflows(self):
+        with (
+            patch.object(commands, "start_course_workflow") as new_workflow,
+            patch.object(
+                commands,
+                "start_resume_course_workflow",
+            ) as resume_workflow,
+        ):
+            output = self.run_app(["6", "7", "5"])
+
+        new_workflow.assert_called_once_with()
+        resume_workflow.assert_called_once_with()
+        self.assertIn("New Course Workflow", output)
+        self.assertIn("Resume Course Workflow", output)
+
+    def test_course_workflow_summary_reports_counts_and_document_paths(self):
+        console = self.install_console()
+        result = CourseWorkflowResult(
+            operation="new",
+            manifest_path=self.course_directory / "manifest.json",
+            manifest={
+                "course_title": "Course Example",
+                "modules": [],
+            },
+            extraction_report={
+                "total_readings": 4,
+                "successful_extractions": [{}],
+                "reused_saved_lessons": [{}],
+                "already_extracted": [{}],
+                "failures": [{}],
+                "pending": [{}],
+                "non_reading_statuses": [
+                    {"type": "video", "status": "skipped", "count": 2},
+                    {
+                        "type": "assignment",
+                        "status": "not_extracted",
+                        "count": 1,
+                    },
+                ],
+                "paused_for_authentication": False,
+            },
+            extraction_error="",
+            export_result=self.result(
+                requested_format="both",
+                successful_paths={
+                    "word": self.course_directory / "exports" / "course.docx",
+                    "pdf": self.course_directory / "exports" / "course.pdf",
+                },
+            ),
+        )
+
+        commands._display_course_workflow_report(result)
+        output = self.output.getvalue()
+
+        self.assertIn("Reading lessons discovered: 4", output)
+        self.assertIn("Newly extracted this run: 1", output)
+        self.assertIn("Reused saved lessons: 1", output)
+        self.assertIn("Already extracted before this run: 1", output)
+        self.assertIn("Failed Reading lessons: 1", output)
+        self.assertIn("Non-Reading items skipped: 3", output)
+        self.assertIn("Reading lessons still pending: 1", output)
+        self.assertIn("course.docx", output)
+        self.assertIn("course.pdf", output)
 
     def test_bulk_reading_cli_reports_progress_failures_and_pending_items(self):
         console = self.install_console()

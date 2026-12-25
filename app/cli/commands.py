@@ -2,22 +2,21 @@ from collections import Counter
 from pathlib import Path
 
 from app.browser.session import (
-    discover_course_with_edge,
     extract_pending_readings_with_edge,
     start_browser_session,
 )
 from app.exporter.document_processor import load_course
 from app.exporter.export_manager import export_course, export_lesson
 from app.core.config import get_project_path
-from app.extractor.course_discovery import (
-    CourseDiscoveryError,
-    course_url_from_entry_url,
-    discover_course_outline,
-    validate_course_url,
-)
+from app.extractor.course_discovery import CourseDiscoveryError
 from app.extractor.reading_pilot import ReadingPilotError
-from app.organizer.course_manager import save_course_manifest
 from app.extractor.url_session import start_url_extraction
+from app.workflow.course_workflow import (
+    CourseWorkflowError,
+    discover_and_save_course_manifest,
+    resume_course_workflow,
+    run_course_workflow,
+)
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -52,6 +51,16 @@ def display_menu():
     table.add_row("2", "View Courses", "View saved course projects")
     table.add_row("3", "Export Notes", "Generate study documents")
     table.add_row("4", "Settings", "View application configuration")
+    table.add_row(
+        "6",
+        "New Course Workflow",
+        "Discover, extract Readings, and export course notes",
+    )
+    table.add_row(
+        "7",
+        "Resume Course Workflow",
+        "Resume pending Readings and export existing notes",
+    )
     table.add_row("5", "Exit", "Close the application")
 
     console.print(table)
@@ -140,26 +149,12 @@ def start_reading_first_discovery(course_url=None, page=None):
         course_url = console.input(
             "\n[bold cyan]Enter a Coursera course URL:[/bold cyan] "
         ).strip()
-    course_url = course_url_from_entry_url(course_url) or course_url
-    if not validate_course_url(course_url):
-        console.print(
-            "Invalid course URL. Use a secure Coursera course URL such as "
-            "https://www.coursera.org/learn/course-name.",
-            style="red",
-            markup=False,
-        )
-        return
-
     console.print("[cyan]Discovering the accessible course outline in Edge...[/cyan]")
     try:
-        manifest = (
-            discover_course_outline(page, course_url)
-            if page is not None
-            else discover_course_with_edge(course_url)
+        manifest, manifest_path = discover_and_save_course_manifest(
+            course_url,
+            page=page,
         )
-        if manifest is None:
-            return
-        manifest_path = save_course_manifest(manifest)
         _display_course_discovery(manifest, manifest_path)
     except (CourseDiscoveryError, OSError, ValueError) as error:
         console.print(
@@ -205,7 +200,14 @@ def _display_bulk_reading_progress(event):
         f"{item.get('lesson_title', '')}"
     ).strip(" —")
 
-    if name == "processing":
+    if name == "started":
+        console.print(
+            Text(
+                f"Reading extraction queue: {event['total']} pending lesson(s).",
+                style="cyan",
+            )
+        )
+    elif name == "processing":
         message = (
             f"Progress {event['position']}/{event['total']}: {label}"
         )
@@ -312,6 +314,181 @@ def _display_bulk_reading_report(report):
             style="yellow",
             markup=False,
         )
+
+
+def _display_course_workflow_progress(event):
+    event_name = event.get("event")
+    if event_name == "stage":
+        messages = {
+            "discovery": "Stage 1/3: Discovering the course outline...",
+            "extraction": "Stage 2/3: Extracting pending Reading lessons...",
+            "export": "Stage 3/3: Generating Word and PDF course notes...",
+        }
+        message = messages.get(event.get("stage"))
+        if message:
+            console.print(Text(message, style="bold cyan"))
+        return
+
+    if event_name == "discovery_complete":
+        manifest = event["manifest"]
+        counts = Counter(
+            item.get("type", "unknown")
+            for module in manifest["modules"]
+            for item in module["items"]
+        )
+        console.print(
+            Text(
+                f"Discovered {len(manifest['modules'])} modules and "
+                f"{sum(counts.values())} learning items "
+                f"({counts.get('reading', 0)} Readings).",
+                style="green",
+            )
+        )
+        console.print(
+            Text(f"Manifest saved: {event['manifest_path']}", style="dim")
+        )
+        return
+
+    if event_name == "extraction_error":
+        console.print(
+            Text(
+                "Reading extraction could not start: "
+                f"{event['error']}. Restore the authenticated Edge session "
+                "and resume this course.",
+                style="bold red",
+            )
+        )
+        return
+
+    _display_bulk_reading_progress(event)
+
+
+def _display_course_workflow_report(result):
+    extraction = result.extraction_report
+    if extraction:
+        readings_discovered = extraction.get("total_readings", 0)
+        newly_extracted = len(extraction.get("successful_extractions", []))
+        reused = len(extraction.get("reused_saved_lessons", []))
+        already_extracted = len(extraction.get("already_extracted", []))
+        failures = len(extraction.get("failures", []))
+        pending = len(extraction.get("pending", []))
+        skipped = sum(
+            item.get("count", 0)
+            for item in extraction.get("non_reading_statuses", [])
+        )
+    else:
+        items = [
+            item
+            for module in result.manifest["modules"]
+            for item in module["items"]
+        ]
+        readings = [
+            item for item in items if item.get("type") == "reading"
+        ]
+        readings_discovered = len(readings)
+        newly_extracted = reused = failures = 0
+        already_extracted = sum(
+            item.get("status") == "extracted"
+            for item in readings
+        )
+        pending = sum(item.get("status") == "pending" for item in readings)
+        skipped = len(items) - readings_discovered
+
+    details = [
+        f"Course: {result.manifest['course_title']}",
+        f"Reading lessons discovered: {readings_discovered}",
+        f"Newly extracted this run: {newly_extracted}",
+        f"Reused saved lessons: {reused}",
+        f"Already extracted before this run: {already_extracted}",
+        f"Failed Reading lessons: {failures}",
+        f"Non-Reading items skipped: {skipped}",
+        f"Reading lessons still pending: {pending}",
+        f"Manifest: {result.manifest_path}",
+    ]
+    console.print(
+        Panel(
+            Text("\n".join(details)),
+            title=(
+                "COURSE WORKFLOW COMPLETE"
+                if result.export_result.success
+                else "COURSE WORKFLOW FINISHED WITH WARNINGS"
+            ),
+            border_style="green" if result.export_result.success else "yellow",
+        )
+    )
+    if extraction and extraction.get("paused_for_authentication"):
+        console.print(
+            "Authentication expired. Sign in to Coursera in the existing "
+            "Edge session, then choose Resume Course Workflow.",
+            style="bold yellow",
+            markup=False,
+        )
+    if result.extraction_error:
+        console.print(
+            "Extraction did not complete: "
+            f"{result.extraction_error}. Restore the authenticated Edge "
+            "session and resume this course.",
+            style="bold red",
+            markup=False,
+        )
+    _display_export_report(result.export_result)
+
+
+def start_course_workflow(course_url=None):
+    if course_url is None:
+        course_url = console.input(
+            "\n[bold cyan]Paste a Coursera course URL:[/bold cyan] "
+        ).strip()
+    if not course_url:
+        console.print("A course URL is required.", style="red", markup=False)
+        return
+
+    try:
+        result = run_course_workflow(
+            course_url,
+            progress_callback=_display_course_workflow_progress,
+        )
+    except (CourseDiscoveryError, CourseWorkflowError, OSError, TypeError, ValueError) as error:
+        console.print(
+            f"Course workflow could not start: {error}",
+            style="red",
+            markup=False,
+        )
+        return
+    _display_course_workflow_report(result)
+
+
+def start_resume_course_workflow(manifest_path=None):
+    if manifest_path is None:
+        manifests = _available_course_manifests()
+        if not manifests:
+            console.print(
+                "[yellow]No saved course manifests are available to resume.[/yellow]"
+            )
+            return
+        _display_manifest_selection(manifests)
+        choice = _prompt_menu_choice(
+            "\n[bold cyan]Select a course to resume:[/bold cyan] ",
+            {str(index) for index in range(1, len(manifests) + 1)},
+        )
+        if choice in ("back", "main"):
+            return
+        manifest_path = manifests[int(choice) - 1]
+
+    console.print("[cyan]Resuming pending Reading lessons from the saved manifest...[/cyan]")
+    try:
+        result = resume_course_workflow(
+            manifest_path,
+            progress_callback=_display_course_workflow_progress,
+        )
+    except (CourseWorkflowError, ReadingPilotError, OSError, TypeError, ValueError) as error:
+        console.print(
+            f"Course resume could not start: {error}",
+            style="red",
+            markup=False,
+        )
+        return
+    _display_course_workflow_report(result)
 
 
 def start_bulk_reading_extraction(manifest_path=None):
@@ -480,7 +657,7 @@ def export_notes():
             table.add_column("Option", style="bold cyan")
             table.add_column("Action", style="white")
             table.add_row("1", "Export an individual lesson")
-            table.add_row("2", "Export the entire course")
+            table.add_row("2", "Export existing course notes (no extraction)")
             table.add_row("0", "Return to course selection")
             table.add_row("m", "Return to main menu")
             console.print(table)
@@ -632,6 +809,12 @@ def run_application():
                 "[bold green]Thank you for using Course Extractor![/bold green]"
             )
             break
+
+        elif choice == "6":
+            start_course_workflow()
+
+        elif choice == "7":
+            start_resume_course_workflow()
 
         else:
             console.print(
