@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from playwright.sync_api import sync_playwright
+
 from app.extractor import reading_pilot
 from app.extractor.lesson_schema import build_lesson
 from app.organizer import course_manager
@@ -23,6 +25,22 @@ class FakeHeading:
         if state != "visible" or timeout <= 0:
             raise AssertionError("Unexpected heading wait options")
 
+    def count(self):
+        return 1
+
+    def all_inner_texts(self):
+        return [self.title]
+
+
+class FakeLocator:
+    def count(self):
+        return 0
+
+    def get_by_role(self, role, name, exact):
+        if role != "heading" or not exact:
+            raise AssertionError("Expected an exact lesson heading lookup")
+        return FakeHeading(name)
+
 
 class FakePage:
     def __init__(self, redirected_url=None):
@@ -36,10 +54,13 @@ class FakePage:
         self.url = self.redirected_url or url
         return None
 
-    def get_by_role(self, role, name, exact):
+    def get_by_role(self, role, name, exact, level=None):
         if role != "heading" or not exact:
             raise AssertionError("Expected an exact lesson heading lookup")
         return FakeHeading(name)
+
+    def locator(self, selector):
+        return FakeLocator()
 
     def wait_for_timeout(self, milliseconds):
         self.waits.append(milliseconds)
@@ -126,6 +147,80 @@ class ReadingPilotTests(unittest.TestCase):
             ],
             "edge_browser",
         )
+
+    def test_duplicate_page_and_content_headings_prefer_matching_page_h1(self):
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                for title in (
+                    "Default User Accounts",
+                    "Services",
+                    "Processes",
+                    "The Process Table",
+                ):
+                    with self.subTest(title=title):
+                        page.set_content(
+                            f"""
+                            <main id="main-container">
+                              <section class="rc-ReadingItem">
+                                <h1>{title}</h1>
+                                <div id="cml-viewer">
+                                  <h2>{title}</h2>
+                                  <p>Lesson content.</p>
+                                </div>
+                              </section>
+                            </main>
+                            """
+                        )
+                        self.assertEqual(
+                            page.get_by_role(
+                                "heading",
+                                name=title,
+                                exact=True,
+                            ).count(),
+                            2,
+                        )
+                        locator = reading_pilot._lesson_heading_locator(
+                            page,
+                            title,
+                        )
+                        self.assertEqual(locator.count(), 1)
+                        locator.wait_for(state="visible", timeout=1000)
+                        self.assertEqual(
+                            locator.evaluate("element => element.tagName"),
+                            "H1",
+                        )
+            finally:
+                browser.close()
+
+    def test_multiple_matching_headings_inside_verified_root_are_rejected(self):
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            try:
+                page = browser.new_page()
+                page.set_content(
+                    """
+                    <main id="main-container">
+                      <section class="rc-ReadingItem">
+                        <div id="cml-viewer">
+                          <h2>Process States</h2>
+                          <h3>Process States</h3>
+                        </div>
+                      </section>
+                    </main>
+                    """
+                )
+                with self.assertRaisesRegex(
+                    reading_pilot.ReadingPilotError,
+                    "ambiguous within the lesson content",
+                ):
+                    reading_pilot._lesson_heading_locator(
+                        page,
+                        "Process States",
+                    )
+            finally:
+                browser.close()
 
     def test_selects_first_pending_reading_and_ignores_other_item_types(self):
         module, item = reading_pilot.select_first_pending_reading(self.manifest)

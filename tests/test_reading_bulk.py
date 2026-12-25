@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from playwright.sync_api import sync_playwright
+
 from app.extractor import reading_bulk, reading_pilot
 from app.extractor.lesson_schema import build_lesson
 from app.organizer import course_manager
@@ -18,9 +20,23 @@ READING_TITLES = ["Reading One", "Reading Two", "Reading Three"]
 
 
 class FakeHeading:
+    def __init__(self, title):
+        self.title = title
+
+    def count(self):
+        return 1
+
+    def all_inner_texts(self):
+        return [self.title]
+
     def wait_for(self, state, timeout):
         if state != "visible" or timeout <= 0:
             raise AssertionError("Unexpected heading wait options")
+
+
+class FakeLocator:
+    def count(self):
+        return 0
 
 
 class FakePage:
@@ -33,10 +49,13 @@ class FakePage:
         self.visited_urls.append(url)
         return None
 
-    def get_by_role(self, role, name, exact):
+    def get_by_role(self, role, name, exact, level=None):
         if role != "heading" or not exact:
             raise AssertionError("Expected an exact lesson heading lookup")
-        return FakeHeading()
+        return FakeHeading(name)
+
+    def locator(self, selector):
+        return FakeLocator()
 
     def wait_for_timeout(self, milliseconds):
         return None
@@ -157,8 +176,122 @@ class ReadingBulkTests(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            [event["position"] for event in events if event["event"] == "processing"],
+            [
+                event["position"]
+                for event in events
+                if event["event"] == "processing"
+            ],
             [1, 2, 3],
+        )
+
+    def test_bulk_workflow_verifies_live_failure_titles_with_duplicate_dom_headings(self):
+        titles = [
+            "Default User Accounts",
+            "Services",
+            "Processes",
+            "The Process Table",
+        ]
+        readings = []
+        title_by_url = {}
+        for index, title in enumerate(titles, start=1):
+            url = (
+                "https://www.coursera.org/learn/course-example/"
+                f"supplement/heading-{index}"
+            )
+            title_by_url[url] = title
+            readings.append(
+                {
+                    "title": title,
+                    "type": "reading",
+                    "url": url,
+                    "status": "pending",
+                    "item_order": index,
+                }
+            )
+        self.manifest_path.write_text(
+            json.dumps(
+                {
+                    "course_title": "Course Example",
+                    "course_id": "course-example",
+                    "course_url": (
+                        "https://www.coursera.org/learn/course-example"
+                    ),
+                    "modules": [
+                        {
+                            "module_title": "Module 1",
+                            "module_order": 1,
+                            "items": readings,
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context()
+
+            def serve_duplicate_heading(route):
+                title = title_by_url[route.request.url]
+                route.fulfill(
+                    status=200,
+                    content_type="text/html",
+                    body=f"""
+                    <main id="main-container">
+                      <h1>{title}</h1>
+                      <section class="rc-ReadingItem">
+                        <div id="cml-viewer">
+                          <h2>{title}</h2>
+                          <p>Lesson page for {title}.</p>
+                        </div>
+                      </section>
+                    </main>
+                    """,
+                )
+
+            context.route(
+                "https://www.coursera.org/**",
+                serve_duplicate_heading,
+            )
+            page = context.new_page()
+
+            def extract_lesson(current_page):
+                url = current_page.url
+                title = title_by_url[url]
+                return build_lesson(
+                    title,
+                    url,
+                    [
+                        {"type": "h1", "text": title},
+                        {"type": "p", "text": f"Content for {title}."},
+                    ],
+                    "edge_browser",
+                )
+
+            try:
+                with patch.object(
+                    reading_pilot,
+                    "extract_lesson",
+                    side_effect=extract_lesson,
+                ):
+                    report = reading_bulk.extract_pending_readings(
+                        page,
+                        self.manifest_path,
+                        context,
+                    )
+            finally:
+                browser.close()
+
+        self.assertEqual(len(report["successful_extractions"]), 4)
+        self.assertEqual(report["failures"], [])
+        self.assertEqual(report["pending"], [])
+        self.assertEqual(
+            [
+                item["lesson_title"]
+                for item in report["successful_extractions"]
+            ],
+            titles,
         )
 
     def test_individual_failure_does_not_stop_later_readings(self):

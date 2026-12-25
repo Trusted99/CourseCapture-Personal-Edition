@@ -216,6 +216,111 @@ def _find_pending_reading(manifest, lesson_url):
     return module, item
 
 
+def _lesson_heading_locator(page, title):
+    """Resolve the lesson heading without combining page and content headings."""
+
+    def resolve_unique_heading(heading):
+        count = heading.count()
+        if not count:
+            return None
+
+        matching_text = [
+            text
+            for text in heading.all_inner_texts()
+            if _normalize_title(text) == _normalize_title(title)
+        ]
+        if len(matching_text) == 1:
+            if count == 1:
+                return heading
+            words = [
+                re.escape(word)
+                for word in re.sub(r"\s+", " ", title).strip().split(" ")
+            ]
+            exact_text = re.compile(
+                r"^\s*" + r"\s+".join(words) + r"\s*$",
+                re.IGNORECASE,
+            )
+            narrowed = heading.filter(has_text=exact_text)
+            if narrowed.count() == 1:
+                return narrowed
+        if count > 1:
+            raise ReadingPilotError(
+                f"The selected lesson heading {title!r} is ambiguous "
+                "within the lesson content."
+            )
+        return None
+
+    page_h1 = page.get_by_role(
+        "heading",
+        name=title,
+        exact=True,
+        level=1,
+    )
+    resolved = resolve_unique_heading(page_h1)
+    if resolved is not None:
+        return resolved
+
+    content_root_selectors = (
+        "#main-container .rc-ReadingItem #cml-viewer",
+        "#main-container .rc-ReadingItem",
+        "#cml-viewer",
+        "article",
+        '[itemprop="articleBody"]',
+        '[data-testid*="lesson-content" i]',
+        '[data-testid*="course-content" i]',
+        '[class*="lesson-content" i]',
+        '[id*="lesson-content" i]',
+        '[class*="course-content" i]',
+        '[id*="course-content" i]',
+        '[class*="learning-content" i]',
+        '[id*="learning-content" i]',
+        '[class*="lecture-content" i]',
+        '[id*="lecture-content" i]',
+        "main",
+        '[role="main"]',
+    )
+    for selector in content_root_selectors:
+        content_root = page.locator(selector)
+        if not content_root.count():
+            continue
+        resolved = resolve_unique_heading(
+            content_root.get_by_role(
+                "heading",
+                name=title,
+                exact=True,
+            )
+        )
+        if resolved is not None:
+            return resolved
+
+    verified_reading_root = page.locator(
+        "#main-container .rc-ReadingItem #cml-viewer"
+    )
+    if verified_reading_root.count():
+        return verified_reading_root.get_by_role(
+            "heading",
+            name=title,
+            exact=True,
+        )
+
+    verified_reading_root = page.locator(
+        "#main-container .rc-ReadingItem"
+    )
+    if verified_reading_root.count():
+        return verified_reading_root.get_by_role(
+            "heading",
+            name=title,
+            exact=True,
+        )
+
+    return page.get_by_role(
+        "heading",
+        name=title,
+        exact=True,
+        level=1,
+    )
+
+
 def _extract_selected_reading(
     page,
     manifest_path,
@@ -264,11 +369,10 @@ def _extract_selected_reading(
             )
 
         try:
-            page.get_by_role(
-                "heading",
-                name=item["title"],
-                exact=True,
-            ).wait_for(state="visible", timeout=30000)
+            _lesson_heading_locator(page, item["title"]).wait_for(
+                state="visible",
+                timeout=30000,
+            )
         except PlaywrightTimeoutError as error:
             if _is_authentication_expired(page):
                 raise AuthenticationExpiredError(
