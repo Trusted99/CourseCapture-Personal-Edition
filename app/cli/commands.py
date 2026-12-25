@@ -1,4 +1,5 @@
 from collections import Counter
+import json
 from pathlib import Path
 
 from app.browser.session import (
@@ -47,21 +48,10 @@ def display_menu():
     table.add_column("Action", style="white")
     table.add_column("Description", style="dim")
 
-    table.add_row("1", "New Course", "Start a new extraction project")
-    table.add_row("2", "View Courses", "View saved course projects")
-    table.add_row("3", "Export Notes", "Generate study documents")
-    table.add_row("4", "Settings", "View application configuration")
-    table.add_row(
-        "6",
-        "New Course Workflow",
-        "Discover, extract Readings, and export course notes",
-    )
-    table.add_row(
-        "7",
-        "Resume Course Workflow",
-        "Resume pending Readings and export existing notes",
-    )
-    table.add_row("5", "Exit", "Close the application")
+    table.add_row("1", "Add New Course", "Discover and save a course outline")
+    table.add_row("2", "My Courses", "Manage saved courses and study notes")
+    table.add_row("3", "Settings", "View application configuration")
+    table.add_row("4", "Exit", "Close the application")
 
     console.print(table)
 
@@ -177,6 +167,408 @@ def _available_course_manifests():
         ),
         key=lambda path: (path.parent.name.casefold(), path.parent.name),
     )
+
+
+def _read_course_manifest(manifest_path):
+    with Path(manifest_path).open("r", encoding="utf-8") as manifest_file:
+        manifest = json.load(manifest_file)
+    if (
+        not isinstance(manifest, dict)
+        or not isinstance(manifest.get("course_title"), str)
+        or not manifest["course_title"].strip()
+        or not isinstance(manifest.get("modules"), list)
+    ):
+        raise ValueError("Manifest must include a course title and modules list.")
+    for module in manifest["modules"]:
+        if not isinstance(module, dict) or not isinstance(
+            module.get("items"), list
+        ):
+            raise ValueError("Manifest contains an invalid module.")
+        if any(not isinstance(item, dict) for item in module["items"]):
+            raise ValueError("Manifest contains an invalid learning item.")
+    return manifest
+
+
+def _course_library():
+    courses_directory = Path(get_project_path("data", "courses"))
+    if not courses_directory.is_dir():
+        return [], []
+
+    courses = []
+    warnings = []
+    for course_directory in sorted(
+        (
+            path
+            for path in courses_directory.iterdir()
+            if path.is_dir()
+        ),
+        key=lambda path: (path.name.casefold(), path.name),
+    ):
+        manifest_path = course_directory / "manifest.json"
+        if not manifest_path.is_file():
+            if (course_directory / "lessons").exists():
+                warnings.append(
+                    f"{course_directory.name}: no manifest.json; "
+                    "course omitted from the manifest-based library."
+                )
+            continue
+        try:
+            manifest = _read_course_manifest(manifest_path)
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as error:
+            warnings.append(
+                f"{manifest_path}: {error}; course omitted."
+            )
+            continue
+
+        readings = [
+            item
+            for module in manifest["modules"]
+            for item in module["items"]
+            if str(item.get("type", "")).strip().lower() == "reading"
+        ]
+        extracted = sum(
+            str(item.get("status", "")).strip().lower() == "extracted"
+            for item in readings
+        )
+        pending = sum(
+            str(item.get("status", "")).strip().lower() == "pending"
+            for item in readings
+        )
+        failed = sum(
+            str(item.get("status", "")).strip().lower()
+            in {"failed", "error"}
+            for item in readings
+        )
+
+        exports_directory = course_directory / "exports"
+        has_word = any(exports_directory.glob("*.docx"))
+        has_pdf = any(exports_directory.glob("*.pdf"))
+        if has_word and has_pdf:
+            notes_status = "Generated (Word + PDF)"
+        elif has_word:
+            notes_status = "Partial (Word only)"
+        elif has_pdf:
+            notes_status = "Partial (PDF only)"
+        else:
+            notes_status = "Not generated"
+
+        courses.append(
+            {
+                "directory": course_directory,
+                "manifest_path": manifest_path,
+                "manifest": manifest,
+                "title": manifest["course_title"].strip(),
+                "module_count": len(manifest["modules"]),
+                "reading_count": len(readings),
+                "extracted_count": extracted,
+                "pending_count": pending,
+                "failed_count": failed,
+                "notes_status": notes_status,
+            }
+        )
+    return courses, warnings
+
+
+def _display_course_library(courses):
+    table = Table(title="My Courses", border_style="cyan")
+    table.add_column("Option", style="bold cyan")
+    table.add_column("Course", style="white")
+    table.add_column("Modules", justify="right")
+    table.add_column("Readings", justify="right")
+    table.add_column("Extracted", justify="right", style="green")
+    table.add_column("Pending", justify="right", style="yellow")
+    table.add_column("Failed", justify="right", style="red")
+    table.add_column("Study notes", style="dim")
+    for index, course in enumerate(courses, start=1):
+        table.add_row(
+            str(index),
+            course["title"],
+            str(course["module_count"]),
+            str(course["reading_count"]),
+            str(course["extracted_count"]),
+            str(course["pending_count"]),
+            str(course["failed_count"]),
+            course["notes_status"],
+        )
+    table.add_row("0", "Back to main menu", "", "", "", "", "", "")
+    console.print(table)
+
+
+def _ordered_modules(manifest):
+    return sorted(
+        enumerate(manifest["modules"]),
+        key=lambda entry: (
+            entry[1].get("module_order")
+            if isinstance(entry[1].get("module_order"), int)
+            else entry[0] + 1,
+            entry[0],
+        ),
+    )
+
+
+def _ordered_items(module):
+    return sorted(
+        enumerate(module["items"]),
+        key=lambda entry: (
+            entry[1].get("item_order")
+            if isinstance(entry[1].get("item_order"), int)
+            else entry[0] + 1,
+            entry[0],
+        ),
+    )
+
+
+def _display_course_structure(manifest):
+    console.print(
+        Panel(
+            f"[bold]Course:[/bold] {manifest['course_title']}\n"
+            f"[bold]Modules:[/bold] {len(manifest['modules'])}",
+            title="Course Structure",
+            border_style="cyan",
+        )
+    )
+    for fallback_order, module in _ordered_modules(manifest):
+        module_order = module.get("module_order", fallback_order + 1)
+        module_title = module.get("module_title") or f"Module {module_order}"
+        table = Table(
+            title=f"{module_order}. {module_title}",
+            border_style="blue",
+        )
+        table.add_column("Item", style="bold cyan")
+        table.add_column("Learning item", style="white")
+        table.add_column("Type", style="yellow")
+        table.add_column("Status", style="dim")
+        if not module["items"]:
+            table.add_row("—", "No visible learning items", "—", "—")
+        for fallback_item_order, item in _ordered_items(module):
+            table.add_row(
+                str(item.get("item_order", fallback_item_order + 1)),
+                item.get("title") or "Untitled item",
+                str(item.get("type") or "unknown"),
+                str(item.get("status") or "unknown"),
+            )
+        console.print(table)
+
+
+def _display_manifest_extraction_report(manifest):
+    readings = [
+        (module, item)
+        for module in manifest["modules"]
+        for item in module["items"]
+        if str(item.get("type", "")).strip().lower() == "reading"
+    ]
+    statuses = Counter(
+        str(item.get("status") or "unknown").strip().lower()
+        for _, item in readings
+    )
+    details = [
+        f"Course: {manifest['course_title']}",
+        f"Reading lessons: {len(readings)}",
+        f"Extracted: {statuses.get('extracted', 0)}",
+        f"Pending: {statuses.get('pending', 0)}",
+        f"Failed status recorded: "
+        f"{statuses.get('failed', 0) + statuses.get('error', 0)}",
+    ]
+    console.print(Panel("\n".join(details), title="Extraction Report"))
+
+    table = Table(title="Reading lesson statuses", border_style="cyan")
+    table.add_column("Module", style="dim")
+    table.add_column("Lesson", style="white")
+    table.add_column("Status", style="yellow")
+    for module, item in readings:
+        table.add_row(
+            module.get("module_title", "Unknown module"),
+            item.get("title", "Untitled Reading"),
+            item.get("status", "unknown"),
+        )
+    console.print(table)
+    console.print(
+        "Individual batch failures are reported during extraction; "
+        "the manifest currently retains pending status for retry.",
+        style="dim",
+        markup=False,
+    )
+
+
+def _generate_course_notes(course_directory):
+    while True:
+        output_format = _select_export_format()
+        if output_format in ("back", "main"):
+            return
+        with console.status("Generating course study notes...", spinner="dots"):
+            result = export_course(
+                course_directory,
+                format=output_format,
+            )
+        _display_export_report(result)
+        return
+
+
+def _extract_course_readings(course):
+    manifest_path = course["manifest_path"]
+    while True:
+        table = Table(title="Extract Lessons", border_style="cyan")
+        table.add_column("Option", style="bold cyan")
+        table.add_column("Action", style="white")
+        table.add_row("1", "Extract pending Reading lessons")
+        table.add_row("2", "Direct single-lesson URL extraction")
+        table.add_row("0", "Back to course details")
+        console.print(table)
+        choice = _prompt_menu_choice(
+            "\n[bold cyan]Select an extraction action:[/bold cyan] ",
+            {"1", "2"},
+        )
+        if choice in ("back", "main"):
+            return
+        if choice == "2":
+            start_url_extraction()
+            return
+
+        console.print(
+            "[cyan]Extracting pending Reading lessons in course order...[/cyan]"
+        )
+        try:
+            report = extract_pending_readings_with_edge(
+                manifest_path,
+                progress_callback=_display_bulk_reading_progress,
+            )
+            _display_bulk_reading_report(report)
+        except (ReadingPilotError, OSError, ValueError) as error:
+            console.print(
+                f"Reading extraction could not start: {error}",
+                style="red",
+                markup=False,
+            )
+
+        generate = console.input(
+            "Generate study notes from currently extracted lessons now? (y/n): "
+        ).strip().lower()
+        if generate == "y":
+            _generate_course_notes(course["directory"])
+        return
+
+
+def _display_course_details_menu(course):
+    table = Table(
+        title=f"Course: {course['title']}",
+        border_style="cyan",
+    )
+    table.add_column("Option", style="bold cyan")
+    table.add_column("Action", style="white")
+    table.add_row("1", "View Course Structure")
+    table.add_row("2", "Extract Reading Lessons")
+    table.add_row("3", "Generate Study Notes")
+    table.add_row("4", "View Extraction Report")
+    table.add_row("5", "Back to My Courses")
+    console.print(table)
+
+
+def _course_details(course):
+    while True:
+        try:
+            manifest = _read_course_manifest(course["manifest_path"])
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as error:
+            console.print(
+                f"Unable to read this course manifest: {error}",
+                style="red",
+                markup=False,
+            )
+            return
+
+        _display_course_details_menu(course)
+        choice = _prompt_menu_choice(
+            "\n[bold cyan]Select a course action:[/bold cyan] ",
+            {"1", "2", "3", "4", "5"},
+        )
+        if choice in ("back", "main", "5"):
+            return
+        if choice == "1":
+            _display_course_structure(manifest)
+        elif choice == "2":
+            _extract_course_readings(course)
+        elif choice == "3":
+            _generate_course_notes(course["directory"])
+        elif choice == "4":
+            _display_manifest_extraction_report(manifest)
+
+
+def my_courses(selected_course_directory=None):
+    courses, warnings = _course_library()
+    for warning in warnings:
+        console.print(f"Warning: {warning}", style="yellow", markup=False)
+    if not courses:
+        console.print(
+            "[yellow]No valid saved course manifests were found.[/yellow]"
+        )
+        return
+
+    _display_course_library(courses)
+    if selected_course_directory is not None:
+        selected_path = Path(selected_course_directory).resolve()
+        selected = next(
+            (
+                course
+                for course in courses
+                if course["directory"].resolve() == selected_path
+            ),
+            None,
+        )
+        if selected is None:
+            console.print(
+                "[yellow]The newly added course is not available in the "
+                "course library.[/yellow]"
+            )
+            return
+        _course_details(selected)
+        return
+
+    choice = _prompt_menu_choice(
+        "\n[bold cyan]Select a course:[/bold cyan] ",
+        {str(index) for index in range(1, len(courses) + 1)},
+    )
+    if choice in ("back", "main"):
+        return
+    _course_details(courses[int(choice) - 1])
+
+
+def add_new_course(course_url=None):
+    if course_url is None:
+        course_url = console.input(
+            "\n[bold cyan]Paste a Coursera course URL:[/bold cyan] "
+        ).strip()
+    if not course_url:
+        console.print("A course URL is required.", style="red", markup=False)
+        return None
+
+    console.print("[cyan]Discovering the course structure in Edge...[/cyan]")
+    try:
+        manifest, manifest_path = discover_and_save_course_manifest(course_url)
+    except (CourseDiscoveryError, OSError, TypeError, ValueError) as error:
+        console.print(
+            f"Course discovery failed: {error}",
+            style="red",
+            markup=False,
+        )
+        return None
+
+    counts = Counter(
+        item.get("type", "unknown")
+        for module in manifest["modules"]
+        for item in module["items"]
+    )
+    console.print(
+        Panel(
+            f"[bold]Course:[/bold] {manifest['course_title']}\n"
+            f"[bold]Modules discovered:[/bold] {len(manifest['modules'])}\n"
+            f"[bold]Learning items:[/bold] {sum(counts.values())}\n"
+            f"[bold]Reading lessons:[/bold] {counts.get('reading', 0)}\n"
+            f"[bold]Manifest:[/bold] {manifest_path}\n\n"
+            "Discovery complete. Lessons were not extracted.",
+            title="Course Added",
+            border_style="green",
+        )
+    )
+    return Path(manifest_path).parent
 
 
 def _display_manifest_selection(manifests):
@@ -769,52 +1161,21 @@ def run_application():
         )
 
         if choice == "1":
-            display_extraction_menu()
-
-            extraction_choice = console.input(
-                "\n[bold cyan]Select an option:[/bold cyan] "
-            )
-
-            if extraction_choice == "1":
-                start_url_extraction()
-
-            elif extraction_choice == "2":
-                start_browser_session()
-
-            elif extraction_choice == "3":
-                start_reading_first_discovery()
-
-            elif extraction_choice == "4":
-                start_bulk_reading_extraction()
-
-            elif extraction_choice not in ("5",):
-                console.print(
-                    "[bold red]Invalid option. Try again.[/bold red]"
-                )
+            course_directory = add_new_course()
+            if course_directory is not None:
+                my_courses(selected_course_directory=course_directory)
 
         elif choice == "2":
-            console.print(
-                "[yellow]Course listing will be implemented "
-                "in a later milestone.[/yellow]"
-            )
+            my_courses()
 
         elif choice == "3":
-            export_notes()
-
-        elif choice == "4":
             show_settings()
 
-        elif choice == "5":
+        elif choice == "4":
             console.print(
                 "[bold green]Thank you for using Course Extractor![/bold green]"
             )
             break
-
-        elif choice == "6":
-            start_course_workflow()
-
-        elif choice == "7":
-            start_resume_course_workflow()
 
         else:
             console.print(
