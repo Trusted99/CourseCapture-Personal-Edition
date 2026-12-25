@@ -1,0 +1,248 @@
+import inspect
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from app.browser import session
+
+
+class BrowserSessionTests(unittest.TestCase):
+    def test_existing_cdp_session_is_reused_without_launching_edge(self):
+        with (
+            mock.patch.object(session, "_browser_settings", return_value={}),
+            mock.patch.object(session, "_is_cdp_available", return_value=True),
+            mock.patch.object(session, "_find_edge_executable") as find_edge,
+            mock.patch.object(session.subprocess, "Popen") as popen,
+        ):
+            endpoint = session._ensure_edge_cdp()
+
+        self.assertEqual(endpoint, "http://127.0.0.1:9222")
+        find_edge.assert_not_called()
+        popen.assert_not_called()
+
+    def test_launch_uses_configured_port_and_persistent_profile(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            profile_directory = os.path.join(temporary_directory, "EdgeProfile")
+            os.makedirs(profile_directory)
+            process = mock.Mock()
+            process.poll.return_value = None
+            with (
+                mock.patch.object(
+                    session,
+                    "_browser_settings",
+                    return_value={
+                        "cdp_port": 9333,
+                        "profile_directory": profile_directory,
+                        "startup_timeout_seconds": 5,
+                        "initial_url": "https://www.coursera.org",
+                    },
+                ),
+                mock.patch.object(
+                    session,
+                    "_is_cdp_available",
+                    side_effect=[False, True],
+                ),
+                mock.patch.object(
+                    session,
+                    "_find_edge_executable",
+                    return_value=r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+                ),
+                mock.patch.object(
+                    session.subprocess,
+                    "Popen",
+                    return_value=process,
+                ) as popen,
+                mock.patch.object(session.time, "sleep"),
+            ):
+                endpoint = session._ensure_edge_cdp()
+
+        self.assertEqual(endpoint, "http://127.0.0.1:9333")
+        arguments = popen.call_args.args[0]
+        self.assertIn("--remote-debugging-address=127.0.0.1", arguments)
+        self.assertIn("--remote-debugging-port=9333", arguments)
+        self.assertIn(f"--user-data-dir={profile_directory}", arguments)
+        self.assertEqual(arguments[-1], "https://www.coursera.org")
+        process.terminate.assert_not_called()
+        process.kill.assert_not_called()
+
+    def test_launch_reuses_an_existing_profile_directory(self):
+        with tempfile.TemporaryDirectory() as profile_directory:
+            with mock.patch.object(
+                session.subprocess,
+                "Popen",
+                return_value=mock.Mock(),
+            ) as popen:
+                session._launch_edge(
+                    "msedge.exe",
+                    "http://127.0.0.1:9222",
+                    profile_directory,
+                    "https://www.coursera.org",
+                )
+                session._launch_edge(
+                    "msedge.exe",
+                    "http://127.0.0.1:9222",
+                    profile_directory,
+                    "https://www.coursera.org",
+                )
+                self.assertTrue(os.path.isdir(profile_directory))
+
+        self.assertEqual(popen.call_count, 2)
+        for call in popen.call_args_list:
+            self.assertIn(f"--user-data-dir={profile_directory}", call.args[0])
+
+    def test_wait_for_cdp_succeeds_after_polling(self):
+        process = mock.Mock()
+        process.poll.return_value = None
+        with (
+            mock.patch.object(
+                session,
+                "_is_cdp_available",
+                side_effect=[False, True],
+            ),
+            mock.patch.object(session.time, "sleep") as sleep,
+        ):
+            session._wait_for_cdp(
+                "http://127.0.0.1:9222",
+                process,
+                timeout=2,
+            )
+
+        sleep.assert_called_once()
+
+    def test_wait_for_cdp_times_out(self):
+        process = mock.Mock()
+        process.poll.return_value = None
+        with (
+            mock.patch.object(session, "_is_cdp_available", return_value=False),
+            mock.patch.object(
+                session.time,
+                "monotonic",
+                side_effect=[0.0, 0.0, 0.2],
+            ),
+        ):
+            with self.assertRaises(session.BrowserStartupTimeout):
+                session._wait_for_cdp(
+                    "http://127.0.0.1:9222",
+                    process,
+                    timeout=0.1,
+                )
+
+    def test_missing_edge_executable_is_reported(self):
+        with (
+            mock.patch.object(session, "_browser_settings", return_value={}),
+            mock.patch.object(session, "_is_cdp_available", return_value=False),
+            mock.patch.object(session, "_find_edge_executable", return_value=None),
+            mock.patch.object(session.console, "print") as print_message,
+            mock.patch.object(session.subprocess, "Popen") as popen,
+        ):
+            result = session._ensure_edge_cdp()
+
+        self.assertFalse(result)
+        self.assertIn("Could not locate Microsoft Edge.", str(print_message.call_args))
+        popen.assert_not_called()
+
+    def test_edge_launch_failure_is_reported(self):
+        with (
+            mock.patch.object(session, "_browser_settings", return_value={}),
+            mock.patch.object(session, "_is_cdp_available", return_value=False),
+            mock.patch.object(session, "_find_edge_executable", return_value="msedge.exe"),
+            mock.patch.object(session, "_edge_profile_directory", return_value="profile"),
+            mock.patch.object(
+                session.subprocess,
+                "Popen",
+                side_effect=OSError("access denied"),
+            ),
+            mock.patch.object(session.console, "print") as print_message,
+        ):
+            result = session._ensure_edge_cdp()
+
+        self.assertFalse(result)
+        self.assertIn("Edge failed to start.", str(print_message.call_args))
+
+    def test_edge_executable_discovery_checks_common_installation_paths(self):
+        environment = {
+            "ProgramFiles(x86)": r"C:\Program Files (x86)",
+            "ProgramFiles": r"C:\Program Files",
+            "LOCALAPPDATA": r"C:\Users\Example\AppData\Local",
+        }
+        expected_path = os.path.join(
+            environment["ProgramFiles"],
+            "Microsoft",
+            "Edge",
+            "Application",
+            "msedge.exe",
+        )
+        with (
+            mock.patch.object(session.sys, "platform", "win32"),
+            mock.patch.dict(session.os.environ, environment, clear=True),
+            mock.patch.object(
+                session.os.path,
+                "isfile",
+                side_effect=lambda path: path == expected_path,
+            ),
+            mock.patch.object(session.shutil, "which", return_value=None),
+        ):
+            executable = session._find_edge_executable()
+
+        self.assertEqual(executable, expected_path)
+
+    def test_playwright_connection_failure_is_reported(self):
+        playwright = mock.Mock()
+        playwright.chromium.connect_over_cdp.side_effect = RuntimeError(
+            "connection refused"
+        )
+        playwright_context = mock.MagicMock()
+        playwright_context.__enter__.return_value = playwright
+        with (
+            mock.patch.object(
+                session,
+                "_ensure_edge_cdp",
+                return_value="http://127.0.0.1:9222",
+            ),
+            mock.patch.object(session, "sync_playwright", return_value=playwright_context),
+            mock.patch.object(session.console, "print") as print_message,
+        ):
+            session.start_browser_session()
+
+        rendered_panels = [
+            call.args[0].renderable
+            for call in print_message.call_args_list
+            if hasattr(call.args[0], "renderable")
+        ]
+        self.assertTrue(
+            any("Could not connect to Microsoft Edge." in panel for panel in rendered_panels)
+        )
+
+    def test_browser_session_is_not_terminated_after_cdp_start(self):
+        process = mock.Mock()
+        process.poll.return_value = None
+        with (
+            mock.patch.object(session, "_browser_settings", return_value={}),
+            mock.patch.object(
+                session,
+                "_is_cdp_available",
+                side_effect=[False, True],
+            ),
+            mock.patch.object(session, "_find_edge_executable", return_value="msedge.exe"),
+            mock.patch.object(session, "_edge_profile_directory", return_value="profile"),
+            mock.patch.object(session.subprocess, "Popen", return_value=process),
+            mock.patch.object(session.time, "sleep"),
+        ):
+            endpoint = session._ensure_edge_cdp()
+
+        self.assertEqual(endpoint, "http://127.0.0.1:9222")
+        process.terminate.assert_not_called()
+        process.kill.assert_not_called()
+
+    def test_start_browser_session_keeps_zero_argument_caller_compatibility(self):
+        self.assertEqual(len(inspect.signature(session.start_browser_session).parameters), 0)
+        with (
+            mock.patch.object(session, "_ensure_edge_cdp", return_value=None),
+            mock.patch.object(session.console, "print"),
+        ):
+            self.assertIsNone(session.start_browser_session())
+
+
+if __name__ == "__main__":
+    unittest.main()

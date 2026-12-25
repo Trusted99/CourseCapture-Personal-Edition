@@ -7,7 +7,11 @@
     "browser": {
         "default": "chromium",
         "headless": false,
-        "guided_mode": true
+        "guided_mode": true,
+        "cdp_port": 9222,
+        "profile_directory": null,
+        "startup_timeout_seconds": 25,
+        "initial_url": "https://www.coursera.org"
     },
     "extraction": {
         "preserve_images": true,
