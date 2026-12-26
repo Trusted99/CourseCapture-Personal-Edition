@@ -230,6 +230,21 @@ def _ensure_edge_cdp():
     return False
 
 
+def _existing_edge_cdp_endpoint():
+    settings = _browser_settings()
+    port = int(settings.get("cdp_port", DEFAULT_CDP_PORT))
+    if not 1 <= port <= 65535:
+        raise ValueError("Browser CDP port must be between 1 and 65535.")
+    endpoint_url = _cdp_endpoint_url(port)
+    return endpoint_url if _is_cdp_available(endpoint_url) else None
+
+
+def edge_cdp_is_available():
+    """Check for an existing CDP endpoint without launching another browser."""
+
+    return _existing_edge_cdp_endpoint() is not None
+
+
 def validate_url(url: str) -> bool:
     """Validate a web address."""
 
@@ -257,14 +272,22 @@ def connect_to_edge(playwright, endpoint_url):
     )
 
 
-def discover_course_with_edge(course_url):
+def discover_course_with_edge(course_url, require_existing_browser=False):
     """Use the existing authenticated Edge session to inspect a course outline."""
 
     if not validate_course_url(course_url):
         raise CourseDiscoveryError(
             "Enter a secure Coursera course URL ending in /learn/<course-slug>."
         )
-    endpoint_url = _ensure_edge_cdp()
+    if require_existing_browser:
+        endpoint_url = _existing_edge_cdp_endpoint()
+        if endpoint_url is None:
+            raise CourseDiscoveryError(
+                "No existing Microsoft Edge CDP session is available. "
+                "Open the authenticated Edge session and retry."
+            )
+    else:
+        endpoint_url = _ensure_edge_cdp()
     if not endpoint_url:
         return None
 

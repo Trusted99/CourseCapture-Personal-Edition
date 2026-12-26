@@ -23,6 +23,35 @@ class BrowserSessionTests(unittest.TestCase):
         find_edge.assert_not_called()
         popen.assert_not_called()
 
+    def test_add_course_cdp_check_does_not_launch_a_browser(self):
+        with (
+            mock.patch.object(session, "_browser_settings", return_value={}),
+            mock.patch.object(session, "_is_cdp_available", return_value=False),
+            mock.patch.object(session, "_find_edge_executable") as find_edge,
+            mock.patch.object(session.subprocess, "Popen") as popen,
+        ):
+            self.assertFalse(session.edge_cdp_is_available())
+
+        find_edge.assert_not_called()
+        popen.assert_not_called()
+
+    def test_course_discovery_can_require_existing_cdp_without_launching(self):
+        with (
+            mock.patch.object(session, "_browser_settings", return_value={}),
+            mock.patch.object(session, "_is_cdp_available", return_value=False),
+            mock.patch.object(session, "_ensure_edge_cdp") as ensure,
+        ):
+            with self.assertRaisesRegex(
+                session.CourseDiscoveryError,
+                "No existing Microsoft Edge CDP session",
+            ):
+                session.discover_course_with_edge(
+                    "https://www.coursera.org/learn/course-example",
+                    require_existing_browser=True,
+                )
+
+        ensure.assert_not_called()
+
     def test_launch_uses_configured_port_and_persistent_profile(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             profile_directory = os.path.join(temporary_directory, "EdgeProfile")

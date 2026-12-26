@@ -161,6 +161,47 @@ class CourseWorkflowTests(unittest.TestCase):
         discover.assert_not_called()
         save.assert_not_called()
 
+    def test_discovery_saves_supplied_course_name_and_platform(self):
+        discovered_manifest = json.loads(json.dumps(self.manifest))
+        saved_manifests = []
+
+        def save(manifest):
+            saved_manifests.append(json.loads(json.dumps(manifest)))
+            return self.manifest_path
+
+        with (
+            patch.object(
+                course_workflow,
+                "discover_course_with_edge",
+                return_value=discovered_manifest,
+            ) as discover,
+            patch.object(
+                course_workflow,
+                "save_course_manifest",
+                side_effect=save,
+            ),
+        ):
+            manifest, manifest_path = (
+                course_workflow.discover_and_save_course_manifest(
+                    self.manifest["course_url"],
+                    course_name="Operating Systems",
+                    platform_name="Coursera",
+                    require_existing_browser=True,
+                )
+            )
+
+        discover.assert_called_once_with(
+            self.manifest["course_url"],
+            require_existing_browser=True,
+        )
+        self.assertEqual(manifest["course_title"], "Operating Systems")
+        self.assertEqual(manifest["platform"], "Coursera")
+        self.assertEqual(
+            saved_manifests[0]["course_title"],
+            "Operating Systems",
+        )
+        self.assertEqual(manifest_path, self.manifest_path)
+
     def test_empty_discovery_outline_is_not_saved(self):
         empty_manifest = {
             "course_title": "Empty Course",

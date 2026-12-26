@@ -99,6 +99,9 @@ class CourseLibraryCliTests(unittest.TestCase):
                 }
             ],
         }
+        for module in manifest["modules"]:
+            for item in module["items"]:
+                item.setdefault("completion_status", "Not completed")
         self.manifest_path.write_text(
             json.dumps(manifest),
             encoding="utf-8",
@@ -165,29 +168,234 @@ class CourseLibraryCliTests(unittest.TestCase):
         for option in ("Add New Course", "My Courses", "Settings", "Exit"):
             self.assertIn(option, output)
 
-    def test_add_course_discovers_and_saves_without_extracting(self):
+    def test_add_course_collects_name_and_platform_then_extracts_after_discovery(self):
         manifest = self.write_manifest()
+        operations = []
+
+        def discover(course_url, **kwargs):
+            operations.append(("discover", course_url, kwargs))
+            return manifest, self.manifest_path
+
+        def extract(manifest_path, progress_callback):
+            operations.append(("extract", manifest_path))
+            return self.extraction_report()
+
+        def generate(course_directory):
+            operations.append(("documents", course_directory))
 
         with (
             patch.object(
                 commands,
                 "discover_and_save_course_manifest",
-                return_value=(manifest, self.manifest_path),
+                side_effect=discover,
             ) as discover,
+            patch.object(
+                commands,
+                "extract_pending_readings_with_edge",
+                side_effect=extract,
+            ) as extract,
+            patch.object(
+                commands,
+                "edge_cdp_is_available",
+                return_value=True,
+            ),
+            patch.object(
+                commands,
+                "_generate_course_notes",
+                side_effect=generate,
+            ),
+        ):
+            output = self.run_app(
+                ["1", "Operating Systems", "A", "Coursera", COURSE_URL, "4"]
+            )
+
+        discover.assert_called_once_with(
+            COURSE_URL,
+            course_name="Operating Systems",
+            platform_name="Coursera",
+            require_existing_browser=True,
+        )
+        extract.assert_called_once_with(
+            self.manifest_path,
+            progress_callback=commands._display_bulk_reading_progress,
+        )
+        self.assertEqual(
+            [operation[0] for operation in operations],
+            ["discover", "extract", "documents"],
+        )
+        self.assertIn("Learning Items by", output)
+        self.assertIn("BULK READING EXTRACTION COMPLETE", output)
+        self.assertIn("Choose whether to generate course study documents", output)
+
+    def test_course_name_is_required_before_selecting_access_method(self):
+        with patch.object(
+            commands,
+            "discover_and_save_course_manifest",
+        ) as discover:
+            output = self.run_app(["1", "   ", "4"])
+
+        discover.assert_not_called()
+        self.assertIn("Course name cannot be empty", output)
+
+    def test_authenticated_browser_requires_an_existing_edge_connection(self):
+        with (
+            patch.object(
+                commands,
+                "edge_cdp_is_available",
+                return_value=False,
+            ) as check_connection,
+            patch.object(
+                commands,
+                "discover_and_save_course_manifest",
+            ) as discover,
+        ):
+            output = self.run_app(
+                ["1", "Operating Systems", "A", "Coursera", COURSE_URL, "4"]
+            )
+
+        check_connection.assert_called_once_with()
+        discover.assert_not_called()
+        self.assertIn("No existing Microsoft Edge CDP session", output)
+        self.assertIn("sign in to Coursera", output)
+
+    def test_public_course_url_is_validated_then_unsupported_discovery_is_reported(self):
+        with patch.object(
+            commands,
+            "discover_and_save_course_manifest",
+        ) as discover:
+            output = self.run_app(
+                [
+                    "1",
+                    "Public Course",
+                    "B",
+                    "edX",
+                    "https://courses.example.org/program",
+                    "4",
+                ]
+            )
+
+        discover.assert_not_called()
+        self.assertIn("Public course discovery is not currently supported", output)
+        self.assertIn("individual lesson pages", output)
+
+    def test_invalid_public_course_url_stops_before_discovery(self):
+        with patch.object(
+            commands,
+            "discover_and_save_course_manifest",
+        ) as discover:
+            output = self.run_app(
+                ["1", "Public Course", "B", "edX", "not a URL", "4"]
+            )
+
+        discover.assert_not_called()
+        self.assertIn("Invalid public course URL", output)
+
+    def test_discovery_failure_does_not_start_extraction_or_export(self):
+        with (
+            patch.object(
+                commands,
+                "edge_cdp_is_available",
+                return_value=True,
+            ),
+            patch.object(
+                commands,
+                "discover_and_save_course_manifest",
+                side_effect=commands.CourseDiscoveryError(
+                    "Coursera requires you to sign in."
+                ),
+            ),
             patch.object(
                 commands,
                 "extract_pending_readings_with_edge",
             ) as extract,
             patch.object(commands, "export_course") as export,
         ):
-            output = self.run_app(["1", COURSE_URL, "5", "4"])
+            output = self.run_app(
+                ["1", "Operating Systems", "A", "Coursera", COURSE_URL, "4"]
+            )
 
-        discover.assert_called_once_with(COURSE_URL)
         extract.assert_not_called()
         export.assert_not_called()
-        self.assertIn("Course Added", output)
-        self.assertIn("Lessons were not extracted", output)
-        self.assertIn("Course: Physics Basics", output)
+        self.assertIn("Course discovery failed", output)
+        self.assertIn("Sign in to Coursera in the connected Edge session", output)
+
+    def test_document_format_choices_run_only_the_selected_export(self):
+        formats = {"1": "word", "2": "pdf", "3": "both"}
+        manifest = self.write_manifest()
+        for choice, expected_format in formats.items():
+            with self.subTest(choice=choice):
+                with (
+                    patch.object(
+                        commands,
+                        "edge_cdp_is_available",
+                        return_value=True,
+                    ),
+                    patch.object(
+                        commands,
+                        "discover_and_save_course_manifest",
+                        return_value=(manifest, self.manifest_path),
+                    ),
+                    patch.object(
+                        commands,
+                        "extract_pending_readings_with_edge",
+                        return_value=self.extraction_report(),
+                    ),
+                    patch.object(commands, "export_course") as export,
+                    patch.object(commands, "_display_export_report"),
+                ):
+                    self.run_app(
+                        [
+                            "1",
+                            "Operating Systems",
+                            "A",
+                            "Coursera",
+                            COURSE_URL,
+                            choice,
+                            "4",
+                        ]
+                    )
+
+                export.assert_called_once_with(
+                    self.course_directory,
+                    format=expected_format,
+                )
+
+    def test_document_menu_can_return_directly_to_main_menu(self):
+        manifest = self.write_manifest()
+        with (
+            patch.object(
+                commands,
+                "edge_cdp_is_available",
+                return_value=True,
+            ),
+            patch.object(
+                commands,
+                "discover_and_save_course_manifest",
+                return_value=(manifest, self.manifest_path),
+            ),
+            patch.object(
+                commands,
+                "extract_pending_readings_with_edge",
+                return_value=self.extraction_report(),
+            ),
+            patch.object(commands, "export_course") as export,
+        ):
+            output = self.run_app(
+                ["1", "Operating Systems", "A", "Coursera", COURSE_URL, "m", "4"]
+            )
+
+        export.assert_not_called()
+        self.assertIn("Return to main menu", output)
+
+    def test_options_two_three_and_four_keep_their_existing_dispatch(self):
+        with (
+            patch.object(commands, "my_courses") as my_courses,
+            patch.object(commands, "show_settings") as settings,
+        ):
+            self.run_app(["2", "3", "4"])
+
+        my_courses.assert_called_once_with()
+        settings.assert_called_once_with()
 
     def test_course_library_uses_manifest_counts_and_notes_files(self):
         exports = self.course_directory / "exports"

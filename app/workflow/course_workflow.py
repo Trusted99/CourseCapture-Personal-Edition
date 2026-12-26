@@ -73,25 +73,48 @@ def _validate_discovered_outline(manifest):
         )
 
 
-def discover_and_save_course_manifest(course_url, page=None):
+def discover_and_save_course_manifest(
+    course_url,
+    page=None,
+    course_name=None,
+    platform_name=None,
+    require_existing_browser=False,
+):
     """Validate, discover, and persist a course outline using existing services."""
+
+    if course_name is not None and (
+        not isinstance(course_name, str) or not course_name.strip()
+    ):
+        raise CourseWorkflowError("Course name cannot be empty.")
+    if platform_name is not None and (
+        not isinstance(platform_name, str) or not platform_name.strip()
+    ):
+        raise CourseWorkflowError("Platform name cannot be empty.")
 
     canonical_url = course_url_from_entry_url(course_url) or course_url
     if not validate_course_url(canonical_url):
         raise CourseDiscoveryError(
             "Enter a secure Coursera course URL ending in /learn/<course-slug>."
         )
-    manifest = (
-        discover_course_outline(page, canonical_url)
-        if page is not None
-        else discover_course_with_edge(canonical_url)
-    )
+    if page is not None:
+        manifest = discover_course_outline(page, canonical_url)
+    elif require_existing_browser:
+        manifest = discover_course_with_edge(
+            canonical_url,
+            require_existing_browser=True,
+        )
+    else:
+        manifest = discover_course_with_edge(canonical_url)
     if manifest is None:
         raise CourseDiscoveryError(
             "Could not connect to the authenticated Edge session. Open Edge, "
             "sign in to Coursera, and retry."
         )
     _validate_discovered_outline(manifest)
+    if course_name is not None:
+        manifest["course_title"] = course_name.strip()
+    if platform_name is not None:
+        manifest["platform"] = platform_name.strip()
     manifest_path = save_course_manifest(manifest)
     return manifest, Path(manifest_path)
 

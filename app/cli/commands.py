@@ -3,14 +3,19 @@ import json
 from pathlib import Path
 
 from app.browser.session import (
+    edge_cdp_is_available,
     extract_pending_readings_with_edge,
     start_browser_session,
 )
 from app.exporter.document_processor import load_course
 from app.exporter.export_manager import export_course, export_lesson
 from app.core.config import get_project_path
-from app.extractor.course_discovery import CourseDiscoveryError
+from app.extractor.course_discovery import (
+    CourseDiscoveryError,
+    validate_course_url,
+)
 from app.extractor.reading_pilot import ReadingPilotError
+from app.extractor.url_extractor import validate_url as validate_public_url
 from app.extractor.url_session import start_url_extraction
 from app.workflow.course_workflow import (
     CourseWorkflowError,
@@ -532,42 +537,170 @@ def my_courses(selected_course_directory=None):
 
 
 def add_new_course(course_url=None):
+    course_name = console.input(
+        "\n[bold cyan]Enter the course name:[/bold cyan] "
+    ).strip()
+    if not course_name:
+        console.print("Course name cannot be empty.", style="red", markup=False)
+        return None
+
+    access_methods = Table(title="Course Access Method", border_style="cyan")
+    access_methods.add_column("Option", style="bold cyan")
+    access_methods.add_column("Method", style="white")
+    access_methods.add_row("A", "Authenticated Microsoft Edge browser")
+    access_methods.add_row("B", "Public LMS / course URL")
+    console.print(access_methods)
+    access_method = console.input(
+        "\n[bold cyan]Select access method (A/B):[/bold cyan] "
+    ).strip().casefold()
+
+    if access_method in {"b", "2"}:
+        platform_name = console.input(
+            "\n[bold cyan]Enter the LMS/platform name:[/bold cyan] "
+        ).strip()
+        public_url = console.input(
+            "\n[bold cyan]Enter the public course page URL:[/bold cyan] "
+        ).strip()
+        if not validate_public_url(public_url):
+            console.print(
+                "Invalid public course URL. Enter a valid HTTP or HTTPS URL.",
+                style="red",
+                markup=False,
+            )
+            return None
+        if not platform_name:
+            console.print("LMS/platform name cannot be empty.", style="red")
+            return None
+        console.print(
+            f"Public course discovery is not currently supported for "
+            f"{platform_name}. The existing public URL extractor handles "
+            "individual lesson pages, not course manifests or bulk Reading "
+            "discovery. No course was saved or extracted.",
+            style="yellow",
+            markup=False,
+        )
+        return None
+
+    if access_method not in {"a", "1"}:
+        console.print(
+            "Select A for authenticated Edge or B for a public course URL.",
+            style="red",
+            markup=False,
+        )
+        return None
+
+    platform_name = (
+        console.input(
+            "\n[bold cyan]LMS/platform name [Coursera]:[/bold cyan] "
+        ).strip()
+        or "Coursera"
+    )
+    if platform_name.casefold() != "coursera":
+        console.print(
+            f"Authenticated course discovery is not supported for "
+            f"{platform_name}. Coursera is the only supported course "
+            "discovery platform.",
+            style="yellow",
+            markup=False,
+        )
+        return None
+
     if course_url is None:
         course_url = console.input(
-            "\n[bold cyan]Paste a Coursera course URL:[/bold cyan] "
+            "\n[bold cyan]Enter the Coursera course URL:[/bold cyan] "
         ).strip()
-    if not course_url:
-        console.print("A course URL is required.", style="red", markup=False)
+    if not validate_course_url(course_url):
+        console.print(
+            "Invalid course URL. Enter a secure Coursera course URL such as "
+            "https://www.coursera.org/learn/course-name.",
+            style="red",
+            markup=False,
+        )
+        return None
+
+    try:
+        browser_available = edge_cdp_is_available()
+    except (TypeError, ValueError) as error:
+        console.print(
+            f"Could not check the configured Edge connection: {error}",
+            style="red",
+            markup=False,
+        )
+        return None
+    if not browser_available:
+        console.print(
+            "No existing Microsoft Edge CDP session is available. Start the "
+            "Course Extractor Edge session and sign in to Coursera before "
+            "continuing. This workflow will not launch another browser.",
+            style="yellow",
+            markup=False,
+        )
         return None
 
     console.print("[cyan]Discovering the course structure in Edge...[/cyan]")
     try:
-        manifest, manifest_path = discover_and_save_course_manifest(course_url)
+        manifest, manifest_path = discover_and_save_course_manifest(
+            course_url,
+            course_name=course_name,
+            platform_name=platform_name,
+            require_existing_browser=True,
+        )
     except (CourseDiscoveryError, OSError, TypeError, ValueError) as error:
         console.print(
             f"Course discovery failed: {error}",
             style="red",
             markup=False,
         )
+        if "sign in" in str(error).casefold() or "authenticated" in str(error).casefold():
+            console.print(
+                "Sign in to Coursera in the connected Edge session, then retry.",
+                style="yellow",
+                markup=False,
+            )
         return None
 
+    _display_course_discovery(manifest, manifest_path)
     counts = Counter(
         item.get("type", "unknown")
         for module in manifest["modules"]
         for item in module["items"]
     )
+    type_counts = Table(title="Learning Items by Type", border_style="cyan")
+    type_counts.add_column("Type", style="white")
+    type_counts.add_column("Count", justify="right", style="yellow")
+    for item_type, count in sorted(counts.items()):
+        type_counts.add_row(item_type.replace("_", " ").title(), str(count))
+    console.print(type_counts)
     console.print(
         Panel(
             f"[bold]Course:[/bold] {manifest['course_title']}\n"
-            f"[bold]Modules discovered:[/bold] {len(manifest['modules'])}\n"
-            f"[bold]Learning items:[/bold] {sum(counts.values())}\n"
-            f"[bold]Reading lessons:[/bold] {counts.get('reading', 0)}\n"
-            f"[bold]Manifest:[/bold] {manifest_path}\n\n"
-            "Discovery complete. Lessons were not extracted.",
-            title="Course Added",
-            border_style="green",
+            f"[bold]Platform:[/bold] {manifest.get('platform', platform_name)}\n"
+            f"[bold]Manifest:[/bold] {manifest_path}",
+            title="Course Ready for Reading Extraction",
+            border_style="cyan",
         )
     )
+
+    console.print(
+        "[cyan]Starting sequential extraction of pending Reading lessons...[/cyan]"
+    )
+    try:
+        extraction_report = extract_pending_readings_with_edge(
+            manifest_path,
+            progress_callback=_display_bulk_reading_progress,
+        )
+        _display_bulk_reading_report(extraction_report)
+    except (ReadingPilotError, OSError, ValueError) as error:
+        console.print(
+            f"Reading extraction could not complete: {error}",
+            style="red",
+            markup=False,
+        )
+
+    console.print(
+        "[cyan]Choose whether to generate course study documents.[/cyan]"
+    )
+    _generate_course_notes(Path(manifest_path).parent)
     return Path(manifest_path).parent
 
 
@@ -1161,9 +1294,7 @@ def run_application():
         )
 
         if choice == "1":
-            course_directory = add_new_course()
-            if course_directory is not None:
-                my_courses(selected_course_directory=course_directory)
+            add_new_course()
 
         elif choice == "2":
             my_courses()
