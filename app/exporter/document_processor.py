@@ -11,6 +11,7 @@ from app.extractor.lesson_schema import (
     calculate_word_count,
     normalize_block,
 )
+from app.extractor.content_types import SUPPORTED_ADDITIONAL_TYPES
 
 
 _SUPPORTED_BLOCK_TYPES = {
@@ -443,8 +444,8 @@ def _manifest_order_key(value, fallback_index):
     return fallback_index, fallback_index
 
 
-def load_course_from_manifest(course_directory):
-    """Load only extracted Reading lessons in their manifest hierarchy."""
+def load_course_from_manifest(course_directory, include_types=None):
+    """Load selected extracted material types in their manifest hierarchy."""
 
     course_root = Path(course_directory).resolve()
     manifest_path = course_root / "manifest.json"
@@ -467,6 +468,29 @@ def load_course_from_manifest(course_directory):
     if not isinstance(course_title, str) or not course_title.strip():
         raise DocumentProcessingError(
             "Course manifest must include a course title."
+        )
+    if include_types is None:
+        selected_types = {"reading"}
+    elif isinstance(include_types, str):
+        selected_types = {include_types.strip().lower()}
+    else:
+        try:
+            selected_types = {
+                item_type.strip().lower()
+                for item_type in include_types
+                if isinstance(item_type, str) and item_type.strip()
+            }
+        except TypeError as error:
+            raise DocumentProcessingError(
+                "Included course material types must be an iterable of names."
+            ) from error
+    unsupported_types = selected_types - (
+        {"reading"} | SUPPORTED_ADDITIONAL_TYPES
+    )
+    if unsupported_types:
+        raise DocumentProcessingError(
+            "Unsupported course material type(s): "
+            + ", ".join(sorted(unsupported_types))
         )
 
     saved_course = load_course(course_root)
@@ -522,7 +546,7 @@ def load_course_from_manifest(course_directory):
                 )
             if (
                 not isinstance(item.get("type"), str)
-                or item["type"].strip().lower() != "reading"
+                or item["type"].strip().lower() not in selected_types
                 or not isinstance(item.get("status"), str)
                 or item["status"].strip().lower() != "extracted"
             ):
@@ -534,11 +558,13 @@ def load_course_from_manifest(course_directory):
                 title = "Untitled Reading"
             matching_lessons = lessons_by_url.get(identity, [])
             if not matching_lessons:
+                item_type = item["type"].strip().lower()
                 manifest_warnings.append(
                     ProcessingWarning(
                         source_path=manifest_path,
                         message=(
-                            f"Extracted Reading '{title}' in '{module_title}' "
+                            f"Extracted {item_type.replace('_', ' ').title()} "
+                            f"'{title}' in '{module_title}' "
                             "has no matching saved lesson JSON; it was omitted."
                         ),
                     )
@@ -549,7 +575,13 @@ def load_course_from_manifest(course_directory):
                 matching_lessons,
                 key=lambda saved: saved.source_path.stat().st_mtime,
             )
-            module_lessons.append(replace(lesson, title=title.strip()))
+            item_type = item["type"].strip().lower()
+            display_title = title.strip()
+            if item_type != "reading":
+                display_title = (
+                    f"{item_type.replace('_', ' ').title()}: {display_title}"
+                )
+            module_lessons.append(replace(lesson, title=display_title))
 
         if module_lessons:
             modules.append(

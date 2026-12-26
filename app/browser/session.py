@@ -6,6 +6,11 @@ import sys
 import time
 from pathlib import Path
 from app.extractor.content import extract_lesson
+from app.extractor.additional_materials import (
+    AdditionalMaterialError,
+    extract_additional_materials,
+    pending_additional_items,
+)
 from app.extractor.course_discovery import (
     CourseDiscoveryError,
     course_url_from_entry_url,
@@ -391,6 +396,58 @@ def extract_pending_readings_with_edge(manifest_path, progress_callback=None):
         raise
     except PlaywrightError as error:
         raise ReadingPilotError(
+            f"Could not use the authenticated Edge session: {error}"
+        ) from error
+
+
+def extract_additional_materials_with_edge(
+    manifest_path,
+    selected_types,
+    progress_callback=None,
+):
+    """Extract selected additional course items using authenticated Edge."""
+
+    manifest_path = Path(manifest_path)
+    with manifest_path.open("r", encoding="utf-8") as manifest_file:
+        manifest = json.load(manifest_file)
+    if not pending_additional_items(manifest, selected_types):
+        return extract_additional_materials(
+            None,
+            manifest_path,
+            None,
+            selected_types,
+            progress_callback=progress_callback,
+        )
+
+    endpoint_url = _ensure_edge_cdp()
+    if not endpoint_url:
+        raise AdditionalMaterialError(
+            "Microsoft Edge is unavailable. Open the authenticated Edge "
+            "session and retry."
+        )
+
+    try:
+        with sync_playwright() as playwright:
+            browser = connect_to_edge(playwright, endpoint_url)
+            if browser is None or not browser.contexts:
+                raise AdditionalMaterialError(
+                    "No active Edge browser context was found. Open the "
+                    "authenticated Edge session and retry."
+                )
+            context = browser.contexts[0]
+            pages = context.pages
+            page = pages[-1] if pages else context.new_page()
+            return extract_additional_materials(
+                page,
+                manifest_path,
+                context,
+                selected_types,
+                progress_callback=progress_callback,
+            )
+    except AdditionalMaterialError:
+        raise
+    except PlaywrightError as error:
+        raise AdditionalMaterialError(
             f"Could not use the authenticated Edge session: {error}"
         ) from error
 

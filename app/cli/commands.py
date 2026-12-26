@@ -4,6 +4,7 @@ from pathlib import Path
 
 from app.browser.session import (
     edge_cdp_is_available,
+    extract_additional_materials_with_edge,
     extract_pending_readings_with_edge,
     start_browser_session,
 )
@@ -13,6 +14,12 @@ from app.core.config import get_project_path
 from app.extractor.course_discovery import (
     CourseDiscoveryError,
     validate_course_url,
+)
+from app.extractor.additional_materials import (
+    ADDITIONAL_TYPES,
+    SUPPORTED_ADDITIONAL_TYPES,
+    AdditionalMaterialError,
+    additional_type_counts,
 )
 from app.extractor.reading_pilot import ReadingPilotError
 from app.extractor.url_extractor import validate_url as validate_public_url
@@ -396,17 +403,359 @@ def _display_manifest_extraction_report(manifest):
 
 
 def _generate_course_notes(course_directory):
-    while True:
-        output_format = _select_export_format()
-        if output_format in ("back", "main"):
-            return
-        with console.status("Generating course study notes...", spinner="dots"):
-            result = export_course(
-                course_directory,
-                format=output_format,
-            )
-        _display_export_report(result)
+    try:
+        manifest = _read_course_manifest(
+            Path(course_directory) / "manifest.json"
+        )
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as error:
+        console.print(
+            f"Unable to choose course materials for export: {error}",
+            style="red",
+            markup=False,
+        )
         return
+
+    inclusion_menu = Table(title="Course Document Contents", border_style="cyan")
+    inclusion_menu.add_column("Option", style="bold cyan")
+    inclusion_menu.add_column("Include", style="white")
+    inclusion_menu.add_row("1", "Reading lessons only")
+    inclusion_menu.add_row("2", "Reading plus selected additional materials")
+    inclusion_menu.add_row("3", "All extracted supported materials")
+    inclusion_menu.add_row("0", "Return to previous menu")
+    inclusion_menu.add_row("m", "Return to main menu")
+    console.print(inclusion_menu)
+    inclusion_choice = _prompt_menu_choice(
+        "\n[bold cyan]Select document contents:[/bold cyan] ",
+        {"1", "2", "3"},
+    )
+    if inclusion_choice in ("back", "main"):
+        return
+
+    if inclusion_choice == "1":
+        include_types = {"reading"}
+    elif inclusion_choice == "2":
+        selected_types = _select_extracted_additional_types(manifest)
+        if selected_types is None:
+            return
+        include_types = {"reading", *selected_types}
+    else:
+        include_types = {"reading", *SUPPORTED_ADDITIONAL_TYPES}
+
+    output_format = _select_export_format()
+    if output_format in ("back", "main"):
+        return
+    with console.status("Generating course study notes...", spinner="dots"):
+        result = export_course(
+            course_directory,
+            format=output_format,
+            include_types=include_types,
+        )
+    _display_export_report(result)
+
+
+def _select_extracted_additional_types(manifest):
+    extracted_counts = {
+        item_type: 0
+        for item_type in SUPPORTED_ADDITIONAL_TYPES
+    }
+    for module in manifest["modules"]:
+        for item in module["items"]:
+            item_type = str(item.get("type", "")).strip().lower()
+            status = str(item.get("status", "")).strip().lower()
+            if (
+                item_type in extracted_counts
+                and status == "extracted"
+            ):
+                extracted_counts[item_type] += 1
+
+    present_types = [
+        item_type
+        for item_type in (
+            "assignment",
+            "practice_exercise",
+            "quiz",
+        )
+        if extracted_counts[item_type]
+    ]
+    if not present_types:
+        console.print(
+            "No additional supported materials have been extracted; "
+            "Reading lessons will be included.",
+            style="yellow",
+        )
+        return set()
+
+    menu = Table(
+        title="Extracted Additional Material Types",
+        border_style="cyan",
+    )
+    menu.add_column("Option", style="bold cyan")
+    menu.add_column("Type", style="white")
+    menu.add_column("Extracted", justify="right")
+    option_types = {}
+    for index, item_type in enumerate(present_types, start=1):
+        option_types[str(index)] = item_type
+        menu.add_row(
+            str(index),
+            item_type.replace("_", " ").title(),
+            str(extracted_counts[item_type]),
+        )
+    menu.add_row("A", "All extracted supported additional types", "")
+    menu.add_row("0", "Return to document contents menu", "")
+    console.print(menu)
+
+    allowed_choices = set(option_types)
+    while True:
+        raw_choice = console.input(
+            "\n[bold cyan]Select one or more types "
+            "(comma-separated), A for all:[/bold cyan] "
+        ).strip().casefold()
+        if raw_choice == "0":
+            return None
+        if raw_choice == "a":
+            return set(present_types)
+        selections = [value.strip() for value in raw_choice.split(",")]
+        if selections and all(
+            selection in allowed_choices for selection in selections
+        ):
+            return {
+                option_types[selection]
+                for selection in selections
+            }
+        console.print(
+            "Choose listed option numbers separated by commas, A, or 0.",
+            style="red",
+        )
+
+
+def _display_additional_material_selection(manifest):
+    counts = additional_type_counts(manifest)
+    type_order = (
+        "assignment",
+        "practice_exercise",
+        "quiz",
+        "other",
+        "unknown",
+    )
+    menu = Table(
+        title="Additional Course Materials",
+        border_style="cyan",
+    )
+    menu.add_column("Option", style="bold cyan")
+    menu.add_column("Type", style="white")
+    menu.add_column("Available", justify="right")
+    menu.add_column("Extraction support", style="yellow")
+    supported_options = {}
+    option_number = 1
+    for item_type in type_order:
+        count = counts[item_type]
+        if not count:
+            continue
+        supported = item_type in SUPPORTED_ADDITIONAL_TYPES
+        option = str(option_number) if supported else "—"
+        if supported:
+            supported_options[option] = item_type
+            option_number += 1
+        menu.add_row(
+            option,
+            item_type.replace("_", " ").title(),
+            str(count),
+            (
+                "Read-only content extraction"
+                if supported
+                else "Not supported yet"
+            ),
+        )
+    if supported_options:
+        menu.add_row("A", "Select all supported additional types", "", "")
+    menu.add_row("0", "Return to course details", "", "")
+    console.print(menu)
+    console.print(
+        "Supported extraction reads visible lesson content only. It does not "
+        "answer questions, interact with controls, or submit activities.",
+        style="dim",
+        markup=False,
+    )
+    unsupported_present = [
+        item_type
+        for item_type in ("other", "unknown")
+        if counts[item_type]
+    ]
+    if unsupported_present:
+        console.print(
+            "Not extracted: "
+            + ", ".join(item_type.title() for item_type in unsupported_present)
+            + ". Their lesson pages may require a type-specific extractor.",
+            style="yellow",
+            markup=False,
+        )
+    return supported_options
+
+
+def _display_additional_material_progress(event):
+    item = event.get("item", {})
+    label = (
+        f"{item.get('module_title', '')} — "
+        f"{item.get('lesson_title', '')}"
+    ).strip(" —")
+    event_name = event.get("event")
+    if event_name == "started":
+        console.print(
+            f"Additional-material queue: {event.get('total', 0)} item(s).",
+            style="cyan",
+        )
+    elif event_name == "processing":
+        console.print(
+            f"Progress {event['position']}/{event['total']}: {label}",
+            style="cyan",
+        )
+    elif event_name == "succeeded":
+        console.print(
+            f"Extracted {label}: {event['saved_path']}",
+            style="green",
+        )
+    elif event_name == "reused":
+        console.print(
+            f"Reused saved material {label}: {event['saved_path']}",
+            style="blue",
+        )
+    elif event_name == "failed":
+        console.print(
+            f"Failed {label}: {event['error']}",
+            style="red",
+        )
+    elif event_name == "authentication_expired":
+        console.print(
+            "Coursera authentication expired. Sign in again in Edge and "
+            "resume this extraction.",
+            style="bold red",
+        )
+
+
+def _display_additional_material_report(report):
+    details = [
+        f"Course: {report['course_title']}",
+        "Selected types: "
+        + ", ".join(
+            item_type.replace("_", " ").title()
+            for item_type in report["selected_types"]
+        ),
+        f"Successful extractions: {len(report['successful_extractions'])}",
+        f"Reused saved materials: {len(report['reused_saved_lessons'])}",
+        f"Already extracted: {len(report['already_extracted'])}",
+        f"Failures: {len(report['failures'])}",
+        f"Still pending: {len(report['pending'])}",
+    ]
+    console.print(
+        Panel(
+            Text("\n".join(details)),
+            title=(
+                "ADDITIONAL EXTRACTION PAUSED"
+                if report["paused_for_authentication"]
+                else "ADDITIONAL EXTRACTION COMPLETE"
+            ),
+            border_style=(
+                "yellow" if report["paused_for_authentication"] else "green"
+            ),
+        )
+    )
+    for item in report["failures"]:
+        console.print(
+            f"  {item['module_title']} — {item['lesson_title']}: "
+            f"{item['error']}",
+            style="red",
+            markup=False,
+        )
+    for item in (
+        report["successful_extractions"] + report["reused_saved_lessons"]
+    ):
+        for image_error in item.get("image_errors", []):
+            console.print(
+                f"Image asset warning for {item['lesson_title']}: "
+                f"{image_error}",
+                style="yellow",
+                markup=False,
+            )
+    if report["pending"]:
+        console.print(
+            "Unfinished items remain pending and can be resumed later.",
+            style="yellow",
+            markup=False,
+        )
+
+
+def _extract_course_additional_materials(course):
+    try:
+        manifest = _read_course_manifest(course["manifest_path"])
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as error:
+        console.print(
+            f"Unable to read course manifest: {error}",
+            style="red",
+            markup=False,
+        )
+        return
+
+    counts = additional_type_counts(manifest)
+    if not any(counts.values()):
+        console.print(
+            "This course has no Assignment, Practice Exercise, Quiz, Other, "
+            "or Unknown items.",
+            style="yellow",
+        )
+        return
+
+    supported_options = _display_additional_material_selection(manifest)
+    if not supported_options:
+        console.print(
+            "No additional material types in this course are currently "
+            "supported for extraction.",
+            style="yellow",
+        )
+        return
+
+    while True:
+        raw_choice = console.input(
+            "\n[bold cyan]Select types (comma-separated), A for all, "
+            "or 0 to return:[/bold cyan] "
+        ).strip().casefold()
+        if raw_choice in ("0", "back"):
+            return
+        if raw_choice == "a":
+            selected_types = set(supported_options.values())
+            break
+        selections = [value.strip() for value in raw_choice.split(",")]
+        if selections and all(
+            selection in set(supported_options) for selection in selections
+        ):
+            selected_types = {
+                supported_options[selection]
+                for selection in selections
+            }
+            break
+        console.print(
+            "Choose listed option numbers separated by commas, A, or 0.",
+            style="red",
+        )
+
+    console.print(
+        "Extracting selected materials in course order without interacting "
+        "with assessments...",
+        style="cyan",
+    )
+    try:
+        report = extract_additional_materials_with_edge(
+            course["manifest_path"],
+            selected_types,
+            progress_callback=_display_additional_material_progress,
+        )
+    except (AdditionalMaterialError, OSError, ValueError) as error:
+        console.print(
+            f"Additional-material extraction could not start: {error}",
+            style="red",
+            markup=False,
+        )
+        return
+    _display_additional_material_report(report)
 
 
 def _extract_course_readings(course):
@@ -462,9 +811,10 @@ def _display_course_details_menu(course):
     table.add_column("Action", style="white")
     table.add_row("1", "View Course Structure")
     table.add_row("2", "Extract Reading Lessons")
-    table.add_row("3", "Generate Study Notes")
-    table.add_row("4", "View Extraction Report")
-    table.add_row("5", "Back to My Courses")
+    table.add_row("3", "Extract Additional Materials")
+    table.add_row("4", "Generate Study Notes")
+    table.add_row("5", "View Extraction Report")
+    table.add_row("6", "Back to My Courses")
     console.print(table)
 
 
@@ -483,17 +833,19 @@ def _course_details(course):
         _display_course_details_menu(course)
         choice = _prompt_menu_choice(
             "\n[bold cyan]Select a course action:[/bold cyan] ",
-            {"1", "2", "3", "4", "5"},
+            {"1", "2", "3", "4", "5", "6"},
         )
-        if choice in ("back", "main", "5"):
+        if choice in ("back", "main", "6"):
             return
         if choice == "1":
             _display_course_structure(manifest)
         elif choice == "2":
             _extract_course_readings(course)
         elif choice == "3":
-            _generate_course_notes(course["directory"])
+            _extract_course_additional_materials(course)
         elif choice == "4":
+            _generate_course_notes(course["directory"])
+        elif choice == "5":
             _display_manifest_extraction_report(manifest)
 
 

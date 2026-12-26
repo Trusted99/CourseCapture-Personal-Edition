@@ -253,8 +253,13 @@ def find_saved_lesson_by_url(course_name, lesson_url):
     return {"path": str(lesson_path), "lesson": lesson}
 
 
-def mark_course_manifest_reading_extracted(manifest_path, lesson_url):
-    """Mark one pending Reading as extracted without changing other entries."""
+def mark_course_manifest_item_extracted(
+    manifest_path,
+    lesson_url,
+    item_type,
+    allowed_statuses=("pending", "not_extracted", "failed", "error"),
+):
+    """Mark one verified manifest item as extracted without changing others."""
 
     manifest_path = Path(manifest_path)
     with manifest_path.open("r", encoding="utf-8") as manifest_file:
@@ -268,6 +273,8 @@ def mark_course_manifest_reading_extracted(manifest_path, lesson_url):
     lesson_identity = _lesson_url_identity(lesson_url)
     if lesson_identity is None:
         raise ValueError("A valid lesson URL is required.")
+    if not isinstance(item_type, str) or not item_type.strip():
+        raise ValueError("A learning item type is required.")
 
     matching_items = []
     for module in manifest["modules"]:
@@ -279,22 +286,22 @@ def mark_course_manifest_reading_extracted(manifest_path, lesson_url):
             if not isinstance(item, dict):
                 raise ValueError("Course manifest contains an invalid item.")
             if (
-                item.get("type") == "reading"
+                item.get("type") == item_type
                 and _lesson_url_identity(item.get("url")) == lesson_identity
             ):
                 matching_items.append(item)
 
     if len(matching_items) != 1:
         raise ValueError(
-            "Expected exactly one matching Reading item in the course manifest."
+            "Expected exactly one matching learning item in the course manifest."
         )
 
     item = matching_items[0]
     if item.get("status") == "extracted":
         return manifest_path
-    if item.get("status") != "pending":
+    if item.get("status") not in allowed_statuses:
         raise ValueError(
-            "Only a pending Reading lesson can be marked as extracted."
+            "The learning item status does not allow extraction completion."
         )
 
     item["status"] = "extracted"
@@ -304,6 +311,17 @@ def mark_course_manifest_reading_extracted(manifest_path, lesson_url):
         ".manifest-status-",
     )
     return manifest_path
+
+
+def mark_course_manifest_reading_extracted(manifest_path, lesson_url):
+    """Mark one pending Reading as extracted without changing other entries."""
+
+    return mark_course_manifest_item_extracted(
+        manifest_path,
+        lesson_url,
+        "reading",
+        allowed_statuses=("pending",),
+    )
 
 
 def save_lesson(course_name, lesson, image_fetcher=None):

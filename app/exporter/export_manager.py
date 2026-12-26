@@ -400,8 +400,9 @@ def export_lesson(
 def export_course(
     course_identifier: Union[str, Path],
     format: str = "both",
+    include_types=None,
 ) -> ExportResult:
-    """Process all valid course lessons once and export the combined course."""
+    """Export selected extracted course materials, defaulting to Readings."""
 
     course_name = _label(course_identifier)
     try:
@@ -420,7 +421,10 @@ def export_course(
         course_directory = _resolve_course_directory(course_identifier)
         manifest_path = course_directory / "manifest.json"
         course = (
-            load_course_from_manifest(course_directory)
+            load_course_from_manifest(
+                course_directory,
+                include_types=include_types,
+            )
             if manifest_path.is_file()
             else load_course(course_directory)
         )
@@ -436,12 +440,22 @@ def export_course(
 
     warnings = _format_warnings(course.warnings)
     if not course.lessons:
-        reason = (
-            "Course manifest contains no successfully extracted Reading "
-            "lessons to export."
-            if (course_directory / "manifest.json").is_file()
-            else "Course contains no valid lessons to export."
-        )
+        if not (course_directory / "manifest.json").is_file():
+            reason = "Course contains no valid lessons to export."
+        elif include_types is None or include_types == "reading" or (
+            isinstance(include_types, (tuple, list, set, frozenset))
+            and {str(value).strip().lower() for value in include_types}
+            == {"reading"}
+        ):
+            reason = (
+                "Course manifest contains no successfully extracted Reading "
+                "lessons to export."
+            )
+        else:
+            reason = (
+                "Course manifest contains no successfully extracted selected "
+                "materials to export."
+            )
         return _failure_result(
             "course",
             course.title,

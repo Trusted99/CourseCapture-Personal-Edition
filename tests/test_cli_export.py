@@ -125,6 +125,41 @@ class CourseLibraryCliTests(unittest.TestCase):
         )
         return lesson_path
 
+    def add_additional_items(self, statuses=None):
+        manifest = json.loads(
+            self.manifest_path.read_text(encoding="utf-8")
+        )
+        module = manifest["modules"][0]
+        statuses = statuses or {}
+        additions = [
+            ("Assignment One", "assignment"),
+            ("Practice One", "practice_exercise"),
+            ("Quiz One", "quiz"),
+            ("Discussion One", "other"),
+            ("Unknown One", "unknown"),
+        ]
+        for title, item_type in additions:
+            order = len(module["items"]) + 1
+            slug = title.lower().replace(" ", "-")
+            module["items"].append(
+                {
+                    "title": title,
+                    "type": item_type,
+                    "url": (
+                        f"https://www.coursera.org/learn/physics-basics/"
+                        f"item/{slug}"
+                    ),
+                    "status": statuses.get(item_type, "not_extracted"),
+                    "completion_status": "unknown",
+                    "item_order": order,
+                }
+            )
+        self.manifest_path.write_text(
+            json.dumps(manifest),
+            encoding="utf-8",
+        )
+        return manifest
+
     def run_app(self, choices):
         console = self.install_console()
         with patch.object(console, "input", side_effect=choices), patch.object(
@@ -160,6 +195,20 @@ class CourseLibraryCliTests(unittest.TestCase):
             "non_reading_statuses": [
                 {"type": "video", "status": "skipped", "count": 1}
             ],
+        }
+
+    @staticmethod
+    def additional_extraction_report(selected_types):
+        return {
+            "course_title": "Physics Basics",
+            "selected_types": sorted(selected_types),
+            "pending_at_start": 1,
+            "already_extracted": [],
+            "successful_extractions": [],
+            "reused_saved_lessons": [],
+            "failures": [],
+            "paused_for_authentication": False,
+            "pending": [],
         }
 
     def test_main_menu_has_four_requested_entries_and_exit(self):
@@ -350,6 +399,7 @@ class CourseLibraryCliTests(unittest.TestCase):
                             "A",
                             "Coursera",
                             COURSE_URL,
+                            "1",
                             choice,
                             "4",
                         ]
@@ -358,6 +408,7 @@ class CourseLibraryCliTests(unittest.TestCase):
                 export.assert_called_once_with(
                     self.course_directory,
                     format=expected_format,
+                    include_types={"reading"},
                 )
 
     def test_document_menu_can_return_directly_to_main_menu(self):
@@ -430,10 +481,11 @@ class CourseLibraryCliTests(unittest.TestCase):
         self.assertIn("Thank you for using Course Extractor", output)
 
     def test_course_selection_navigation_displays_manifest_order_and_statuses(self):
-        output = self.run_app(["2", "1", "1", "5", "4"])
+        output = self.run_app(["2", "1", "1", "6", "4"])
 
         self.assertIn("Course: Physics Basics", output)
         self.assertIn("View Course Structure", output)
+        self.assertIn("Extract Additional Materials", output)
         self.assertIn("Module 1", output)
         self.assertIn("Optics Fundamentals", output)
         self.assertIn("Pending Reading", output)
@@ -442,6 +494,113 @@ class CourseLibraryCliTests(unittest.TestCase):
         self.assertIn("pending", output)
         self.assertIn("skipped", output)
 
+    def test_additional_material_menu_lists_only_present_types_and_extraction_support(self):
+        self.add_additional_items()
+        with patch.object(
+            commands,
+            "extract_additional_materials_with_edge",
+            return_value=self.additional_extraction_report(
+                {"assignment", "quiz"}
+            ),
+        ) as extract:
+            output = self.run_app(
+                ["2", "1", "3", "1,3", "6", "4"]
+            )
+
+        extract.assert_called_once_with(
+            self.manifest_path,
+            {"assignment", "quiz"},
+            progress_callback=commands._display_additional_material_progress,
+        )
+        self.assertIn("Assignment", output)
+        self.assertIn("Practice Exercise", output)
+        self.assertIn("Quiz", output)
+        self.assertIn("Other", output)
+        self.assertIn("Unknown", output)
+        self.assertIn("Not supported yet", output)
+        self.assertIn("ADDITIONAL EXTRACTION COMPLETE", output)
+
+    def test_select_all_additional_materials_excludes_unsupported_types(self):
+        self.add_additional_items()
+        with patch.object(
+            commands,
+            "extract_additional_materials_with_edge",
+            return_value=self.additional_extraction_report(
+                {"assignment", "practice_exercise", "quiz"}
+            ),
+        ) as extract:
+            self.run_app(["2", "1", "3", "A", "6", "4"])
+
+        extract.assert_called_once_with(
+            self.manifest_path,
+            {"assignment", "practice_exercise", "quiz"},
+            progress_callback=commands._display_additional_material_progress,
+        )
+
+    def test_additional_extraction_is_not_invoked_when_only_unsupported_types_exist(self):
+        self.add_additional_items()
+        manifest = json.loads(
+            self.manifest_path.read_text(encoding="utf-8")
+        )
+        manifest["modules"][0]["items"] = [
+            item
+            for item in manifest["modules"][0]["items"]
+            if item["type"] in {"reading", "video", "other", "unknown"}
+        ]
+        self.manifest_path.write_text(
+            json.dumps(manifest),
+            encoding="utf-8",
+        )
+
+        with patch.object(
+            commands,
+            "extract_additional_materials_with_edge",
+        ) as extract:
+            output = self.run_app(["2", "1", "3", "6", "4"])
+
+        extract.assert_not_called()
+        self.assertIn("Other", output)
+        self.assertIn("Unknown", output)
+        self.assertIn("No additional material types in this course are currently supported", output)
+
+    def test_document_generation_can_include_selected_or_all_additional_types(self):
+        self.add_additional_items(
+            {
+                "assignment": "extracted",
+                "practice_exercise": "extracted",
+                "quiz": "extracted",
+            }
+        )
+        for choice, selected_type, expected_types in (
+            ("2", "2", {"reading", "practice_exercise"}),
+            (
+                "3",
+                None,
+                {
+                    "reading",
+                    "assignment",
+                    "practice_exercise",
+                    "quiz",
+                },
+            ),
+        ):
+            with self.subTest(contents_choice=choice):
+                input_choices = ["2", "1", "4", choice]
+                if selected_type is not None:
+                    input_choices.append(selected_type)
+                input_choices.extend(["1", "6", "4"])
+                with (
+                    patch.object(commands, "export_course") as export,
+                    patch.object(commands, "_display_export_report"),
+                ):
+                    self.run_app(input_choices)
+
+                export.assert_called_once_with(
+                    self.course_directory,
+                    format="word",
+                    include_types=expected_types,
+                )
+
     def test_extraction_action_reuses_bulk_runner_and_offers_notes(self):
         with patch.object(
             commands,
@@ -449,7 +608,7 @@ class CourseLibraryCliTests(unittest.TestCase):
             return_value=self.extraction_report(),
         ) as extract, patch.object(commands, "export_course") as export:
             output = self.run_app(
-                ["2", "1", "2", "1", "n", "5", "4"]
+                ["2", "1", "2", "1", "n", "6", "4"]
             )
 
         extract.assert_called_once_with(
@@ -465,33 +624,39 @@ class CourseLibraryCliTests(unittest.TestCase):
             "extract_pending_readings_with_edge",
             return_value=self.extraction_report(),
         ), patch.object(commands, "export_course") as export:
-            self.run_app(["2", "1", "2", "1", "y", "3", "5", "4"])
+            self.run_app(
+                ["2", "1", "2", "1", "y", "1", "3", "6", "4"]
+            )
 
         export.assert_called_once_with(
             self.course_directory,
             format="both",
+            include_types={"reading"},
         )
 
     def test_export_action_reuses_course_exporter_and_selected_format(self):
         with patch.object(commands, "export_course") as export:
-            output = self.run_app(["2", "1", "3", "3", "5", "4"])
+            output = self.run_app(
+                ["2", "1", "4", "1", "3", "6", "4"]
+            )
 
         export.assert_called_once_with(
             self.course_directory,
             format="both",
+            include_types={"reading"},
         )
         self.assertIn("Output Format", output)
         self.assertIn("Export report", output)
 
     def test_direct_single_lesson_extraction_remains_accessible(self):
         with patch.object(commands, "start_url_extraction") as direct:
-            output = self.run_app(["2", "1", "2", "2", "5", "4"])
+            output = self.run_app(["2", "1", "2", "2", "6", "4"])
 
         direct.assert_called_once_with()
         self.assertIn("Direct single-lesson URL extraction", output)
 
     def test_extraction_report_reads_current_manifest_statuses(self):
-        output = self.run_app(["2", "1", "4", "5", "4"])
+        output = self.run_app(["2", "1", "5", "6", "4"])
 
         self.assertIn("Extraction Report", output)
         self.assertIn("Reading lessons: 3", output)

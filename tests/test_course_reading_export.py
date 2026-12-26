@@ -261,6 +261,105 @@ class CourseReadingExportTests(unittest.TestCase):
         )
         self.assertFalse((self.course_directory / "exports").exists())
 
+    def test_additional_material_export_selection_preserves_manifest_order(self):
+        reading_url = "https://example.test/reading/first"
+        assignment_url = "https://example.test/assignment/one"
+        quiz_url = "https://example.test/quiz/one"
+        practice_url = "https://example.test/practice/one"
+        other_url = "https://example.test/discussion/one"
+        unknown_url = "https://example.test/unknown/one"
+        self.write_lesson("Reading One", reading_url, "Reading text.")
+        self.write_lesson("Assignment One", assignment_url, "Assignment prompt.")
+        self.write_lesson("Quiz One", quiz_url, "Quiz instructions.")
+        self.write_lesson("Practice One", practice_url, "Practice prompt.")
+        self.write_lesson("Discussion One", other_url, "Discussion prompt.")
+        self.write_lesson("Unknown One", unknown_url, "Unknown material.")
+        self.add_module(
+            "Module 1",
+            1,
+            [
+                self.reading("Reading One", reading_url, 1),
+                {
+                    "title": "Assignment One",
+                    "type": "assignment",
+                    "url": assignment_url,
+                    "status": "extracted",
+                    "item_order": 2,
+                },
+                {
+                    "title": "Quiz One",
+                    "type": "quiz",
+                    "url": quiz_url,
+                    "status": "extracted",
+                    "item_order": 3,
+                },
+                {
+                    "title": "Practice One",
+                    "type": "practice_exercise",
+                    "url": practice_url,
+                    "status": "extracted",
+                    "item_order": 4,
+                },
+                {
+                    "title": "Discussion One",
+                    "type": "other",
+                    "url": other_url,
+                    "status": "extracted",
+                    "item_order": 5,
+                },
+                {
+                    "title": "Unknown One",
+                    "type": "unknown",
+                    "url": unknown_url,
+                    "status": "extracted",
+                    "item_order": 6,
+                },
+            ],
+        )
+        self.save_manifest()
+
+        reading_only = load_course_from_manifest(self.course_directory)
+        self.assertEqual(
+            [lesson.title for lesson in reading_only.lessons],
+            ["Reading One"],
+        )
+
+        selected = load_course_from_manifest(
+            self.course_directory,
+            include_types={"reading", "assignment", "quiz"},
+        )
+        self.assertEqual(
+            [lesson.title for lesson in selected.lessons],
+            [
+                "Reading One",
+                "Assignment: Assignment One",
+                "Quiz: Quiz One",
+            ],
+        )
+
+        result = export_course(
+            self.course_directory,
+            format="both",
+            include_types={
+                "reading",
+                "assignment",
+                "quiz",
+                "practice_exercise",
+            },
+        )
+        self.assertTrue(result.success, result.failed_formats)
+        word_text = "\n".join(
+            paragraph.text
+            for paragraph in Document(result.successful_paths["word"]).paragraphs
+        )
+        self.assertLess(
+            word_text.index("Assignment: Assignment One"),
+            word_text.index("Quiz: Quiz One"),
+        )
+        self.assertIn("Practice Exercise: Practice One", word_text)
+        self.assertNotIn("Discussion One", word_text)
+        self.assertNotIn("Unknown One", word_text)
+
 
 if __name__ == "__main__":
     unittest.main()
